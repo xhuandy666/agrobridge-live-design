@@ -1,0 +1,100 @@
+# AgroBridge Live
+
+WhatsApp Desktop 通话字幕助手。0.2.0 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
+
+[开发文档与阶段验收标准](docs/AgroBridge-Live-开发文档.md)
+
+## 在 Windows 构建和运行
+
+使用 Node.js 24、Rust 1.88 或更新版本、Visual Studio Build Tools 的 C++ 桌面开发工作负载和 WebView2。Windows 构建使用 Rust 的 `x86_64-pc-windows-msvc` 工具链。[Tauri 桌面构建前置条件](https://v2.tauri.app/start/prerequisites/)
+
+```powershell
+npm ci
+npm run tauri build
+```
+
+NSIS 安装包在 `target/release/bundle/nsis/`。在已安装 WebView2 的试点机上也可直接运行 `target/release/agrobridge-live.exe`。跨平台构建的 Windows x64 试用程序在 `target/x86_64-pc-windows-msvc/release/agrobridge-live.exe`。开发模式运行 `npm run tauri dev`。
+
+1. 在支持 OpenAI API 的地区打开应用，经「设置凭据」输入已开通 Realtime 访问的项目 API 密钥。密钥由 Windows 凭据管理器保管，可在应用中移除。
+2. 接通 WhatsApp Desktop 语音电话，在字幕助手选择音源后点击「开始翻译」。P0 对照组选「系统声音」和「云端 · 中文字幕」，播放设备只播放客户语音。P1 组选「WhatsApp 进程」和「本地 · 双语询盘」。显示「已就绪」后，请对方讲话。
+3. 验证字幕随增量更新，定稿后保留最近两句。最后一句定稿后点击「结束翻译」。遇到设备或网络故障，可刷新播放设备后重新开始。
+
+默认模型为 `gpt-realtime-2.1-mini`。如需在同一组测试中比较可用模型，在启动进程前设置 `AGROBRIDGE_REALTIME_MODEL`。当次连接的实际模型 ID 可从「复制诊断」取得。诊断信息仅保留在当前窗口内存中，包含匿名会话 ID、设备名称、事件时点和音频发送时长。音频与字幕文本不写入诊断。 [模型说明](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)
+
+## macOS 与询盘工作台
+
+macOS 版本选定 WhatsApp 应用声音，依赖 ScreenCaptureKit。首轮试点使用 Apple Silicon、macOS 13 或更新版本和 WhatsApp 桌面应用。应用在开始时由系统请求屏幕与系统录音权限。凭据用 macOS 钥匙串保存。[Apple ScreenCaptureKit 说明](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)
+
+`npm run tauri build -- --bundles app` 生成 macOS 应用。试用版采用本地构建签名，正式对外分发需要签名和公证。
+
+- 「暂停」停止采音、丢弃未译音频，并关掉当前连接。「继续翻译」开启新连接，已定稿字幕留在同一通电话里。系统托盘也可暂停或关闭点击穿透。
+- 企业词表和客户词表在设置中分别预览与替换。表头需要 `product_zh` 和 `product_en`，可选 `aliases`、`formulations`、`default_packing`、`region`。一段翻译最多选择 2,400 个字符的参考词条。内置词使用开发文档中的 9 项示例，完整业务审校词表通过导入补充。
+- 询盘工作台可搜索与复制本通字幕、核对字段并回到来源。结束后可按需保存纪要，或导出 Excel 台账。已保存的纪要保存在应用数据目录的 SQLite 文件中，内容使用系统凭据库中的密钥加密。草稿复制后由业务员自行发送。
+- 播放提醒默认关闭。开启后仅检查 Windows 上已核验的 WhatsApp 渲染会话。检测到持续播放会显示助手，开始翻译仍由业务员点击。误唤醒率纳入实机验收。
+- 本地分句模式每 20 ms 检查一次电平，在自然停顿或 7/12 秒边界提交完整片段。最多保留 15 秒待重放音频，每条正常连接在 45 分钟时准备备用连接。云端短句模式继续按约 80 ms 发送音频。本地分句模式从切点起发送该段，延迟、重放质量和网络退避需在试点数据中衡量。
+
+## 团队网关
+
+团队网关使用 Node.js 24。部署端提供 `OPENAI_API_KEY`、`AGROBRIDGE_TEAM_CERT`、`AGROBRIDGE_TEAM_KEY`，并设置 `AGROBRIDGE_TEAM_DB`、`AGROBRIDGE_TEAM_HOST`、`AGROBRIDGE_TEAM_PORT`。证书必须能被试点机验证。服务端默认监听本机 8443 端口。
+
+```sh
+npm ci
+node server/team-gateway.mjs team pilot 180
+node server/team-gateway.mjs issue pilot member-1 60
+node server/team-gateway.mjs serve
+```
+
+以上示例给团队每天 180 分钟、成员每天 60 分钟的音频上传配额，按 UTC 日期累计。发行命令仅在创建或轮换时返回令牌。桌面端设置 `AGROBRIDGE_TEAM_WS=wss://<团队网关域名>/realtime`，重启后在凭据面板输入成员令牌。管理员用 `node server/team-gateway.mjs usage pilot` 查用量，用 `node server/team-gateway.mjs revoke pilot member-1` 撤销令牌。服务端配额库保存成员标识、令牌摘要和计费采样数。两个并发连接用于长通话换线。
+
+## 开发验证
+
+```sh
+npm run build
+cargo test --locked --workspace
+node --test server/team-gateway.test.mjs
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+运行 `npm run dev` 后访问 `http://localhost:1420/?demo` 可用预设字幕演练开始、出字、结束和再次开始。真实采音、翻译质量和上屏时延由 Windows 实机验收。
+
+## P0 实机验收
+
+在同一台 Windows 11 试点机上接听 3 通 WhatsApp 测试电话。每通在「已就绪」后按顺序读以下 10 句，一通在第 6 句后停顿 5 秒。使用预设台词，采音设备只播放远端语音。额外检查连续点击开始、切回 WhatsApp 时的窗口置顶、结束后的发送计数，以及断网或无效凭据后的手动重试。
+
+| 编号 | 英文台词 | 中文关键信息 |
+| --- | --- | --- |
+| 01 | Can you ship on Friday? | 询问能否周五发货 |
+| 02 | We need fifteen tonnes. | 需要 15 吨 |
+| 03 | Sorry, fifty tonnes. | 更正为 50 吨 |
+| 04 | We do not need extra cartons. | 不需要额外的纸箱 |
+| 05 | Please confirm the price per kilogram. | 请确认每公斤的价格 |
+| 06 | The destination is Karachi. | 目的地为卡拉奇 |
+| 07 | Can you deliver before June twelve? | 询问能否在 6 月 12 日前交付 |
+| 08 | If the price works, we will take one container. | 价格合适才要一个集装箱 |
+| 09 | Please send the packing list tomorrow. | 请明天发装箱单 |
+| 10 | We need two samples, not ten. | 需要两个样品，不是十个 |
+
+使用同步记录的测试通话输出音轨和字幕窗口画面，在同一时间轴上逐句标注首个有效语音采样、最后一个有效语音采样和首个中文字在画面出现的位置。诊断中的 `requested.atMs` 是本地连接计时，从本次会话开始算起，`vadEndMs` 是服务端分句位置，`paintOpportunity` 是 WebView 渲染机会。这些可用于定位慢在哪一步。验收采用实测画面和音轨计算的「句尾至首字」时间。
+
+记录试点机和 WhatsApp 版本、设备、实际模型 ID、三次连接耗时、30 个测试句的语义判定及逐句时延。报告计时样本数、P50、P95 及漏译，句尾至首字 P50 门槛为 550 ms。按开发文档第 1.2 节判定完整性。
+
+## 开发计划核对
+
+以 [开发文档 v0.3](docs/AgroBridge-Live-开发文档.md) 的 P0–P2 分期和验收标准为准。0.2.0 是跨平台试用版，完整计划仍有工程缺口、业务数据交付和实机验收待完成。
+
+| 阶段与任务 | 源码与交付现状 | 待完成事项 |
+| --- | --- | --- |
+| P0 · 接听、手动启停、异常重试 | WhatsApp Desktop 接听后由用户选择播放设备和启停。实现单会话、连接状态、失败提示和重试 | Windows 11 实机核对重复点击、通话听音、结束后停止上行和新旧会话隔离 |
+| P0 · 环回采音与中文首字 | WASAPI 播放设备采音，24 kHz 单声道 PCM16、80 ms 帧及短尾帧。云端语义 VAD 串行译出中文，置顶窗口更新增量与定稿 | 按第 1.2 节完成 3 通电话、每通 10 句，报告 30 句完整性、语义及热连接句尾到实际首字的 P50、P95。P50 阈值为 550 ms |
+| P1 · 进程采音与兼容 | 实现 WhatsApp 商店包和进程树核验、渲染会话选择、音源恢复、Windows 系统声音手动回退 | 实测 Windows 11 和 Windows 10 22H2、当前 WhatsApp 版本、蓝牙与有线设备、进程重启和网页、微信、麦克风的隔离 |
+| P1 · 播放提醒 | Windows 端可自选启用，依持续活跃的渲染会话显示助手，用户手动确认开始 | 当前检测信号仅能识别持续播放。需区分电话、铃声和语音消息，并测误提醒率与弹窗延迟 |
+| P1 · 本地分句及重叠 | 实现 20 ms 能量窗口、自然停顿、7 秒波谷、12 秒强切、最多 250 ms 重叠和末尾提交 | 当前在切点后整段发送。边采边上行和恢复后按实测速率平滑追帧尚未实现。当前只对英文做保守重叠裁剪，中文复读和数字归档需实测 |
+| P1 · 重连、换线和清理 | 有界待译队列、15 秒重放窗口、缺口标记、退避重连、45 分钟备用连接、最近六段文字上下文和历史音频删除请求 | 限流等待使用本地退避，尚未按服务端建议时间重试。补充删除确认，以及 5/20 秒断网、65 分钟耐久、备用连接失败、60 分钟波动 ±100 ms 的验收 |
+| P1 · 双语、术语和询盘 | 中文增量、英文核对、副行解析、三色高亮、字段来源、数量更正、待确认和英文草稿已进入工作台 | 测条件、否定、多产品归属、改口及缺单位样本。巴基斯坦和中东口音共至少 10 段，关键字段准确率目标 95% |
+| P1 · 词库和导入 | 9 条示例、通用/巴基斯坦/中东预设、企业 XLSX/XLS/CSV 预览、版本替换和客户词表相结合 | 800+ 条业务审校词库尚待补全。当前按字符预算选词，待核对 token 预算、易混词和导入后的实际效果 |
+| P1 · 桌面交互及本地纪要 | 实现三种窗口形态、Windows 磁吸、快捷键、点击穿透及托盘解除、暂停丢弃未译音频、字幕搜索与复制。显式保存的纪要使用加密 SQLite | 实机验收 DPI、双屏、焦点、快捷键冲突和暂停后零补发，并核对保存、检索、清除和退出后的行为 |
+| P1 · 打包、性能和成本 | 已生成 Windows x64 NSIS 试用安装包约 4.22 MiB。诊断记录采音、译文事件与部分模型用量 | 待验收干净系统安装、升级、卸载与 WebView2。离线 WebView2 安装包、4 小时 CPU/内存、逐项计费用量和 15 分钟实测成本仍待交付 |
+| P2 · macOS 和数据工具 | Apple Silicon 试用包，使用 ScreenCaptureKit。已实现跨通话检索、Excel 询盘台账及客户词表 | 待验收真实通话采音与隔离、系统授权、暂停和窗口行为。需核对真实 XLSX 导入、导出及纪要跨次启动；正式分发仍需签名公证 |
+| P2 · 团队账户和配额 | 单节点 WSS 网关支持管理员发放/撤销成员令牌、团队与成员每日音频配额。模拟测试覆盖鉴权和超额拦截 | 待配置并部署正式环境，联调 TLS、实际模型、额度和用量对账 |
+
+原始设计 v1.0 还写有开机自启、系统代理与实时 RTT 探针、团队多节点负载均衡、自动注入跨通话客户记忆、短期令牌/月度额度、macOS 通用 DMG 和 CoreAudio Process Tap。这些设计条目目前仍未落地。开发文档 v0.3 和当前试用版采用的验收阈值、平台范围及接入方式见上表。

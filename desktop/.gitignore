@@ -1,0 +1,10 @@
+/node_modules/
+/dist/
+/target/
+/src-tauri/gen/
+/src-tauri/target/
+.env
+.env.local
+.DS_Store
+/artifacts/
+/team-workspace.sqlite3*

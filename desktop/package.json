@@ -1,0 +1,24 @@
+{
+  "name": "agrobridge-live",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --strictPort --port 1420",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "~2.11.1",
+    "react": "^19",
+    "react-dom": "^19",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "~6.0.0",
+    "vite": "^8"
+  }
+}
