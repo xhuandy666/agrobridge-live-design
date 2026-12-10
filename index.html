@@ -1,0 +1,1833 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AgroBridge Live — 农药外贸 WhatsApp 实时同传字幕系统设计方案 (Windows 首发版)</title>
+<style>
+  :root[data-theme="dark"] {
+    --bg-page: #070b11;
+    --bg-surface: #0e1520;
+    --bg-card: #131c2b;
+    --bg-card-alt: #182336;
+    --bg-nav: rgba(11, 17, 26, 0.86);
+    --text-main: #f1f5f9;
+    --text-sec: #94a3b8;
+    --text-muted: #64748b;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(148, 163, 184, 0.28);
+    --brand: #10b981;
+    --brand-soft: rgba(16, 185, 129, 0.14);
+    --brand-text: #6ee7b7;
+    --blue: #38bdf8;
+    --blue-soft: rgba(56, 189, 248, 0.14);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.15);
+    --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.15);
+    --shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+  }
+
+  :root[data-theme="light"] {
+    --bg-page: #f4f7fb;
+    --bg-surface: #ffffff;
+    --bg-card: #ffffff;
+    --bg-card-alt: #f8fafc;
+    --bg-nav: rgba(255, 255, 255, 0.88);
+    --text-main: #0f172a;
+    --text-sec: #475569;
+    --text-muted: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --brand: #059669;
+    --brand-soft: rgba(5, 150, 105, 0.1);
+    --brand-text: #047857;
+    --blue: #0284c7;
+    --blue-soft: rgba(2, 132, 199, 0.1);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+    --shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: var(--bg-page);
+    color: var(--text-main);
+    line-height: 1.6;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+
+  /* Sticky Top Navigation */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: var(--bg-nav);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 12px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand-logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+    font-size: 16px;
+    letter-spacing: -0.2px;
+  }
+  .brand-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #10b981, #0284c7);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 900;
+    font-size: 15px;
+  }
+  .nav-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .nav-links a {
+    color: var(--text-sec);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: 8px;
+    transition: all 0.15s ease;
+  }
+  .nav-links a:hover {
+    color: var(--text-main);
+    background: var(--brand-soft);
+  }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card-alt);
+    color: var(--text-main);
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 7px 13px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+  }
+  .btn:hover { border-color: var(--brand); }
+  .btn-primary {
+    background: #10b981;
+    color: #022c22;
+    border-color: #10b981;
+    font-weight: 700;
+  }
+  .btn-primary:hover { opacity: 0.92; }
+  .btn.active {
+    background: var(--brand);
+    color: #ffffff;
+    border-color: var(--brand);
+  }
+
+  /* Main Container */
+  .container {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 32px 24px 80px;
+  }
+
+  /* Hero Section */
+  .hero {
+    position: relative;
+    padding: 36px 36px;
+    border-radius: 20px;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(56, 189, 248, 0.08) 55%, rgba(15, 23, 42, 0.05) 100%);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow);
+    margin-bottom: 36px;
+  }
+  .hero-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .badge {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--text-sec);
+  }
+  .badge.green { background: var(--brand-soft); color: var(--brand-text); border-color: rgba(16, 185, 129, 0.35); }
+  .badge.blue { background: var(--blue-soft); color: var(--blue); border-color: rgba(56, 189, 248, 0.35); }
+  .badge.amber { background: var(--amber-soft); color: var(--amber); border-color: rgba(245, 158, 11, 0.35); }
+
+  .hero h1 {
+    margin: 0 0 12px;
+    font-size: 30px;
+    line-height: 1.28;
+    letter-spacing: -0.4px;
+  }
+  .hero p {
+    margin: 0 0 24px;
+    font-size: 15.5px;
+    color: var(--text-sec);
+    max-width: 880px;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+  }
+  @media (max-width: 860px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 520px) { .kpi-grid { grid-template-columns: 1fr; } }
+
+  .kpi-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 800;
+    color: var(--brand);
+    line-height: 1.2;
+  }
+  .kpi-label {
+    font-size: 12.5px;
+    color: var(--text-sec);
+    margin-top: 4px;
+  }
+
+  /* Section Styling */
+  .section {
+    margin-top: 48px;
+    scroll-margin-top: 76px;
+  }
+  .sec-header {
+    margin-bottom: 20px;
+  }
+  .sec-eyebrow {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--brand);
+    margin-bottom: 4px;
+  }
+  .sec-title {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 800;
+  }
+  .sec-desc {
+    margin: 0;
+    font-size: 14.5px;
+    color: var(--text-sec);
+  }
+
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px;
+    box-shadow: var(--shadow);
+  }
+
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+  }
+  @media (max-width: 900px) {
+    .grid-3, .grid-2 { grid-template-columns: 1fr; }
+  }
+
+  .pain-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+  }
+  .pain-card h3 {
+    margin: 0 0 10px;
+    font-size: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pain-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13.5px;
+    color: var(--text-sec);
+  }
+  .pain-list li { margin-bottom: 7px; }
+  .pain-list strong { color: var(--text-main); }
+
+  /* =========================================================
+     SECTION 2: WINDOWS 11 + WHATSAPP DESKTOP UI/UX SANDBOX
+     ========================================================= */
+  .sandbox-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    background: var(--bg-card-alt);
+    border: 1px solid var(--border);
+    border-radius: 14px 14px 0 0;
+    border-bottom: none;
+  }
+  .tb-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .tb-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-right: 2px;
+  }
+
+  /* Scoped Windows 11 Desktop Mockup Palette */
+  .win11-desktop {
+    position: relative;
+    background: radial-gradient(120% 120% at 80% 15%, #152b38 0%, #0b1622 52%, #070d14 100%);
+    color: #f1f5f9;
+    padding: 22px 22px 54px;
+    border-radius: 0 0 16px 16px;
+    border: 1px solid var(--border-strong);
+    overflow: hidden;
+    min-height: 450px;
+  }
+
+  /* Simulated Windows WhatsApp Native App Window */
+  .win-wa-window {
+    background: rgba(28, 39, 46, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px;
+    overflow: hidden;
+    margin-bottom: 16px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  }
+  .win-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 14px;
+    background: rgba(17, 27, 33, 0.95);
+    font-size: 11.5px;
+    color: #94a3b8;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .win-controls {
+    display: flex;
+    gap: 12px;
+    font-family: monospace;
+    font-size: 12px;
+    color: #cbd5e1;
+  }
+  .win-wa-body {
+    padding: 14px 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .caller-info {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+  }
+  .caller-avatar {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #00a884, #02735e);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 16px;
+    color: #fff;
+    box-shadow: 0 0 0 3px rgba(0, 168, 132, 0.25);
+  }
+  .caller-name {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #e9edef;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .wa-call-pill {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: rgba(0, 168, 132, 0.22);
+    color: #5eead4;
+    font-weight: 600;
+  }
+  .caller-pid {
+    font-size: 11.5px;
+    color: #8696a0;
+    margin-top: 2px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .raw-accent-bubble {
+    flex: 1;
+    min-width: 270px;
+    max-width: 470px;
+    background: rgba(11, 18, 26, 0.72);
+    border: 1px dashed rgba(251, 191, 36, 0.35);
+    border-radius: 9px;
+    padding: 9px 13px;
+    font-size: 12px;
+    color: #cbd5e1;
+    line-height: 1.45;
+  }
+  .raw-accent-bubble strong { color: #fbbf24; }
+
+  /* Floating AgroBridge HUD Window */
+  .hud-overlay {
+    background: rgba(12, 17, 25, 0.88);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    transition: opacity 0.2s ease, border 0.2s ease;
+  }
+  .hud-overlay.click-through {
+    border: 1px dashed rgba(56, 189, 248, 0.55);
+  }
+
+  .hud-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11.5px;
+  }
+  .hud-title-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 8px #10b981;
+    animation: pulseDot 1.4s infinite;
+  }
+  @keyframes pulseDot {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.3); opacity: 0.6; }
+  }
+  .eq-bars {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 13px;
+  }
+  .eq-bars i {
+    display: block;
+    width: 2.5px;
+    background: #34d399;
+    border-radius: 2px;
+    animation: eqAnim 0.85s ease-in-out infinite;
+  }
+  .eq-bars i:nth-child(1) { height: 6px; animation-delay: 0s; }
+  .eq-bars i:nth-child(2) { height: 12px; animation-delay: 0.15s; }
+  .eq-bars i:nth-child(3) { height: 8px; animation-delay: 0.3s; }
+  .eq-bars i:nth-child(4) { height: 13px; animation-delay: 0.42s; }
+  @keyframes eqAnim {
+    0%, 100% { transform: scaleY(0.5); }
+    50% { transform: scaleY(1.15); }
+  }
+
+  .hud-status-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .hud-chip {
+    padding: 2.5px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    background: rgba(255, 255, 255, 0.07);
+    color: #cbd5e1;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .hud-chip.green { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
+  .hud-chip.blue { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); }
+  .hud-chip.amber { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
+
+  .hud-bar-content {
+    padding: 16px 20px;
+  }
+  .sub-history-line {
+    font-size: 13px;
+    color: #94a3b8;
+    padding-bottom: 9px;
+    margin-bottom: 10px;
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.09);
+  }
+  .sub-current-zh {
+    font-size: 20px;
+    font-weight: 600;
+    color: #ffffff;
+    line-height: 1.58;
+  }
+  .sub-current-en {
+    margin-top: 7px;
+    font-size: 12.5px;
+    color: #94a3b8;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .sub-streaming-footer {
+    margin-top: 12px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(56, 189, 248, 0.07);
+    border-left: 3px solid #38bdf8;
+    font-size: 13px;
+    color: #bae6fd;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tag-chem {
+    display: inline-block;
+    padding: 1px 7px;
+    margin: 0 2px;
+    border-radius: 6px;
+    background: rgba(16, 185, 129, 0.22);
+    border: 1px solid rgba(52, 211, 153, 0.48);
+    color: #6ee7b7;
+    font-weight: 700;
+  }
+  .tag-qty {
+    display: inline-block;
+    padding: 1px 7px;
+    margin: 0 2px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.22);
+    border: 1px solid rgba(251, 191, 36, 0.48);
+    color: #fde68a;
+    font-weight: 700;
+  }
+  .tag-trade {
+    display: inline-block;
+    padding: 1px 7px;
+    margin: 0 2px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.22);
+    border: 1px solid rgba(125, 211, 252, 0.48);
+    color: #bae6fd;
+    font-weight: 700;
+  }
+
+  .blink-cursor {
+    display: inline-block;
+    width: 7px;
+    height: 15px;
+    background: #38bdf8;
+    vertical-align: middle;
+    margin-left: 4px;
+    animation: cursorBlink 0.85s infinite;
+  }
+  @keyframes cursorBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }
+
+  /* Workbench Split View */
+  .hud-workbench-grid {
+    display: none;
+    grid-template-columns: 1.35fr 1fr;
+  }
+  @media (max-width: 820px) { .hud-workbench-grid { grid-template-columns: 1fr; } }
+
+  .wb-left {
+    padding: 16px 18px;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .wb-item {
+    padding: 10px 13px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .wb-item-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #64748b;
+    margin-bottom: 4px;
+  }
+  .wb-item-zh { font-size: 14.5px; color: #f8fafc; font-weight: 500; }
+  .wb-item-en { font-size: 11.5px; color: #94a3b8; font-family: monospace; margin-top: 4px; }
+
+  .wb-right {
+    padding: 16px 18px;
+    background: rgba(8, 12, 18, 0.55);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .pin-card {
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    margin-bottom: 8px;
+  }
+  .pin-card-head { font-size: 12.5px; font-weight: 700; color: #6ee7b7; margin-bottom: 4px; }
+  .pin-card-specs { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: #cbd5e1; }
+
+  .wa-reply-box {
+    padding: 11px 12px;
+    border-radius: 10px;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+  }
+  .wa-reply-pre {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11.5px;
+    color: #e2e8f0;
+    white-space: pre-wrap;
+    margin: 6px 0 9px;
+    line-height: 1.45;
+  }
+
+  /* Mini Pill View */
+  .hud-pill-only {
+    display: none;
+    max-width: 460px;
+    margin: 26px auto;
+    padding: 11px 18px;
+    border-radius: 999px;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Simulated Windows 11 Taskbar at Bottom of Mockup */
+  .win11-taskbar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 38px;
+    background: rgba(15, 20, 28, 0.92);
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    font-size: 11.5px;
+    color: #cbd5e1;
+  }
+  .win11-tray {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .tray-agro {
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+    font-weight: 600;
+    font-size: 11px;
+  }
+
+  /* =========================================================
+     SECTION 3: OPENAI REALTIME BUFFER SIMULATOR
+     ========================================================= */
+  .sim-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sim-Pipeline {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  @media (max-width: 860px) { .sim-Pipeline { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 520px) { .sim-Pipeline { grid-template-columns: 1fr; } }
+
+  .sim-node {
+    background: var(--bg-card-alt);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .sim-node.lit {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px var(--brand-soft);
+  }
+  .sim-node.warn {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 2px var(--danger-soft);
+  }
+  .sim-node-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .sim-node-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+  .meter-bg {
+    height: 8px;
+    background: var(--border);
+    border-radius: 99px;
+    overflow: hidden;
+    margin: 8px 0;
+  }
+  .meter-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--brand);
+    transition: width 0.25s ease, background 0.2s ease;
+  }
+  .sim-log-box {
+    background: var(--bg-card-alt);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12.5px;
+    min-height: 130px;
+  }
+  .log-entry { margin-bottom: 6px; line-height: 1.5; }
+  .log-ok { color: var(--brand); font-weight: 600; }
+  .log-err { color: var(--danger); font-weight: 600; }
+  .log-info { color: var(--blue); }
+
+  /* 5 Trap Table / Cards */
+  .trap-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+    margin-top: 18px;
+  }
+  .trap-row {
+    display: grid;
+    grid-template-columns: 240px 1fr 1.25fr;
+    gap: 16px;
+    padding: 15px 18px;
+    background: var(--bg-card-alt);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    align-items: start;
+  }
+  @media (max-width: 860px) { .trap-row { grid-template-columns: 1fr; } }
+
+  /* =========================================================
+     SECTION 4: WINDOWS WASAPI AUDIO ROUTING INTERACTIVE TEST
+     ========================================================= */
+  .wasapi-diagram {
+    display: grid;
+    grid-template-columns: 1fr 1.1fr 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+  @media (max-width: 860px) { .wasapi-diagram { grid-template-columns: 1fr; } }
+
+  .audio-source-btn {
+    width: 100%;
+    text-align: left;
+    padding: 11px 14px;
+    margin-bottom: 9px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card-alt);
+    color: var(--text-main);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 600;
+    transition: all 0.15s ease;
+  }
+  .audio-source-btn:hover { border-color: var(--blue); }
+  .audio-source-btn.selected-pass {
+    border-color: var(--brand);
+    background: var(--brand-soft);
+  }
+  .audio-source-btn.selected-block {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  /* =========================================================
+     SECTION 5: AGROCHEMICAL ACCENT LAB & PROMPT
+     ========================================================= */
+  .dict-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  .dict-table th, .dict-table td {
+    padding: 12px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+  }
+  .dict-table th {
+    font-size: 12px;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    background: var(--bg-card-alt);
+  }
+  .code-block {
+    background: #0b1018;
+    color: #e2e8f0;
+    padding: 16px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    overflow-x: auto;
+    line-height: 1.55;
+    white-space: pre-wrap;
+  }
+
+  /* =========================================================
+     SECTION 6: COST CALCULATOR & ROADMAP
+     ========================================================= */
+  .calc-layout {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 22px;
+    align-items: center;
+  }
+  @media (max-width: 820px) { .calc-layout { grid-template-columns: 1fr; } }
+
+  .slider-group { margin-bottom: 16px; }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13.5px;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: #10b981;
+    cursor: pointer;
+  }
+
+  .roadmap-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    margin-top: 20px;
+  }
+  @media (max-width: 900px) { .roadmap-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 540px) { .roadmap-grid { grid-template-columns: 1fr; } }
+
+  .rm-step {
+    background: var(--bg-card-alt);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 16px;
+  }
+  .rm-phase {
+    font-size: 11.5px;
+    font-weight: 800;
+    color: var(--brand);
+    margin-bottom: 4px;
+  }
+  .rm-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+  .rm-ul {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12.5px;
+    color: var(--text-sec);
+  }
+  .rm-ul li { margin-bottom: 5px; }
+
+  @media print {
+    .topbar, .sandbox-toolbar, .sim-controls { display: none !important; }
+    body { background: #fff; color: #000; }
+    .card, .pain-card, .hero { box-shadow: none; border: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Sticky Navigation -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-logo">
+      <div class="brand-icon">A</div>
+      <span>AgroBridge Live <span style="font-weight:500;font-size:12.5px;color:var(--text-sec);">产品与技术设计方案 v1.0</span></span>
+    </div>
+    <nav class="nav-links">
+      <a href="#sec-pain">01 痛点定位</a>
+      <a href="#sec-ui">02 Win11 交互原型</a>
+      <a href="#sec-buffer">03 OpenAI 缓冲引擎</a>
+      <a href="#sec-wasapi">04 Windows 零声卡拾音</a>
+      <a href="#sec-agro">05 农化口音纠偏</a>
+      <a href="#sec-cost">06 成本与路线图</a>
+    </nav>
+    <div class="top-actions">
+      <button class="btn" onclick="toggleTheme()" id="theme-btn">☀️ 切换浅色模式</button>
+      <button class="btn btn-primary" onclick="window.print()">🖨️ 打印 / 存为 PDF</button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- Hero Banner -->
+  <section class="hero">
+    <div class="hero-badges">
+      <span class="badge green">🪟 Windows 10/11 首发落地 (二期扩展 macOS)</span>
+      <span class="badge blue">⚡ OpenAI Realtime 纯文本极速同传</span>
+      <span class="badge amber">🧪 农药外贸 × 巴基斯坦/阿拉伯重口音专优</span>
+      <span class="badge">🎧 免装虚拟声卡 · 来电自动唤醒</span>
+    </div>
+    <h1>面向电脑端 WhatsApp 的外贸农药实时翻译字幕软件设计方案</h1>
+    <p>
+      专为中国农化进出口业务打造：在 Windows 桌面端通过原生进程级音频捕获（WASAPI Process Loopback）精准监听 WhatsApp 通话，结合 OpenAI 实时语音模型的声学理解力、五级非打断缓冲状态机与 800+ 农化专业术语纠偏词库，实现<strong>低延迟、不丢字、听得懂重口音原药名与询盘数字</strong>的高级悬浮中文字幕体验。
+    </p>
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val">380 ~ 550 ms</div>
+        <div class="kpi-label">端到端字幕首字延迟（纯文本流加速 3~4 倍）</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">0 虚拟声卡</div>
+        <div class="kpi-label">Win10/11 原生锁定 WhatsApp.exe，不串音无回声</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">0 腰斩 / 0 憋字</div>
+        <div class="kpi-label">非打断串行队列 + 7s 微波谷智能切分长难句</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">≈ ¥0.35 / 分钟</div>
+        <div class="kpi-label">禁用语音输出 + 历史音频滑窗裁剪省费 75%+</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 01: Business Pain Points -->
+  <section class="section" id="sec-pain">
+    <div class="sec-header">
+      <div class="sec-eyebrow">01 · Domain & Scenario Insight</div>
+      <h2 class="sec-title">为什么市面通用实时字幕在“农药外贸 + 巴铁/中东通话”中完全失效？</h2>
+      <p class="sec-desc">通用语音转写走“先盲转英文单词、再机翻”的割裂路线，遇到口音音素偏移叠加生僻化学通用名必然崩溃；我们采用 OpenAI 原生端到端音频理解直接融合语境纠偏。</p>
+    </div>
+    <div class="grid-3">
+      <div class="pain-card">
+        <h3>🇵🇰 巴基斯坦口音与南亚计量盲区</h3>
+        <ul class="pain-list">
+          <li><strong>重卷舌与清浊混同：</strong>语速极快且 <code>/t/-/d/</code>、<code>/v/-/w/</code> 连读重，夹杂乌尔都语借词（<em>Bhai, Acha, Inshallah</em>）。</li>
+          <li><strong>南亚独特数量级：</strong>客户常报 <strong><code>2 Lakh</code>（20万）</strong>、<strong><code>1 Crore</code>（1000万）</strong>，普通软件常误译为“2 只云雀 (lark)”造成数量级严重误判。</li>
+          <li><strong>专属登记术语：</strong>高频出现巴基斯坦农药进口登记特有名词 <strong><code>Form 17</code> / <code>Form 9</code></strong> 及卡拉奇（Karachi）港条款。</li>
+        </ul>
+      </div>
+      <div class="pain-card">
+        <h3>🇸🇦 阿拉伯口音 (/p/→/b/) 音素偏移</h3>
+        <ul class="pain-list">
+          <li><strong>无清唇爆破音 /p/：</strong>阿拉伯客户普遍将 <em>Price</em> 读成 <em>Brice</em>，将 <strong>氟虫腈 (Fipronil)</strong> 读成 <em>Fibronil</em>，将 <strong>20% WP（可湿性粉剂）</strong> 读成 <em>20% WB</em>，把 <em>Packing</em> 读成 <em>Backing</em>。</li>
+          <li><strong>商务阿语词夹杂：</strong>谈价拍板时常说 <em>Wallahi</em>（说真的）、<em>Habibi</em>（老兄）、<strong><em>Khalas</em>（就这样/成交敲定）</strong>，需结合上下文意译。</li>
+        </ul>
+      </div>
+      <div class="pain-card">
+        <h3>🧪 农化高危易混词（错一字即资损）</h3>
+        <ul class="pain-list">
+          <li><strong>原药近似音极险：</strong><strong>草甘膦 (Glyphosate)</strong> 与 <strong>草铵膦 (Glufosinate)</strong>、<strong>阿维菌素 (Abamectin)</strong> 与 <strong>甲维盐 (Emamectin)</strong> 在窄带语音下极易听混。</li>
+          <li><strong>剂型与含量密布：</strong><code>EC</code> 乳油、<code>SC</code> 悬浮剂、<code>WDG</code> 水分散粒剂、<code>SL</code> 可溶液剂、<code>TC</code> 原药，必须结合“主字幕中文 + 副行标准英文”双轨核验。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02: Interactive Win11 + WhatsApp UI/UX Prototype -->
+  <section class="section" id="sec-ui">
+    <div class="sec-header">
+      <div class="sec-eyebrow">02 · Interactive Windows 11 UI/UX Prototype</div>
+      <h2 class="sec-title">Windows 桌面高保真交互沙盘（可直接点击体验各模式与口音实测）</h2>
+      <p class="sec-desc">采用曜石深色亚克力毛玻璃（Windows 11 Acrylic / Mica 质感）磁吸贴靠于 WhatsApp 通话窗，支持鼠标穿透、三色农化实体高亮与一键复制英文确认话术。</p>
+    </div>
+
+    <div class="sandbox-toolbar">
+      <div class="tb-group">
+        <span class="tb-label">窗口形态：</span>
+        <button class="btn active" id="ui-mode-bar" onclick="setUiMode('bar')">① 磁吸双行同传条 (默认)</button>
+        <button class="btn" id="ui-mode-wb" onclick="setUiMode('wb')">② 谈单工作台 + AI 询盘速记</button>
+        <button class="btn" id="ui-mode-pill" onclick="setUiMode('pill')">③ 极简待机灵动胶囊</button>
+      </div>
+      <div class="tb-group">
+        <span class="tb-label">实战口音案例：</span>
+        <button class="btn active" id="ui-case-pk" onclick="setUiCase('pk')">🇵🇰 巴铁询盘 (Lakh+Form17)</button>
+        <button class="btn" id="ui-case-ar" onclick="setUiCase('ar')">🇸🇦 中东议价 (/p/→/b/+Khalas)</button>
+        <button class="btn" id="ui-case-long" onclick="setUiCase('long')">⚡ 15s 不换气长句切片</button>
+      </div>
+      <div class="tb-group">
+        <button class="btn" id="btn-en-toggle" onclick="toggleEnLine()">🔤 英文核对行: 开</button>
+        <button class="btn" id="btn-ghost-toggle" onclick="toggleClickThrough()">🖱️ 鼠标穿透: 关</button>
+        <button class="btn btn-primary" onclick="runLiveStreamDemo()">▶ 播放实时缓冲出字动画</button>
+      </div>
+    </div>
+
+    <div class="win11-desktop">
+      <!-- Simulated Windows WhatsApp App -->
+      <div class="win-wa-window">
+        <div class="win-titlebar">
+          <span>📞 WhatsApp — 语音通话 (Windows 桌面版)</span>
+          <div class="win-controls"><span>─</span><span>□</span><span>✕</span></div>
+        </div>
+        <div class="win-wa-body">
+          <div class="caller-info">
+            <div class="caller-avatar" id="wa-avatar">AK</div>
+            <div>
+              <div class="caller-name">
+                <span id="wa-name">Ahmed Khan · Lahore Agro Chemicals</span>
+                <span class="wa-call-pill">通话中 04:26</span>
+              </div>
+              <div class="caller-pid" id="wa-pid">WASAPI Loopback 已精准绑定 WhatsApp.exe (PID: 14820) · 本地麦克风与微信提示音已物理隔离</div>
+            </div>
+          </div>
+          <div class="raw-accent-bubble" id="wa-raw"></div>
+        </div>
+      </div>
+
+      <!-- Main HUD Window -->
+      <div class="hud-overlay" id="hud-box">
+        <div class="hud-header">
+          <div class="hud-title-left">
+            <span class="live-dot"></span>
+            <span>AgroBridge Live 同传字幕</span>
+            <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+          </div>
+          <div class="hud-status-tags">
+            <span class="hud-chip blue" id="hud-accent-tag">🇵🇰 巴基斯坦口音纠偏 + 农化词库 (860词)</span>
+            <span class="hud-chip green" id="hud-buf-tag">⚡ 延迟 410ms · 串行队列空闲 (Q:0)</span>
+            <span class="hud-chip" id="hud-ghost-tag">🔓 正常交互态 (Alt+S 开启鼠标穿透)</span>
+          </div>
+        </div>
+
+        <!-- View 1: Floating Subtitle Bar -->
+        <div class="hud-bar-content" id="hud-view-bar">
+          <div class="sub-history-line" id="hud-prev-zh"></div>
+          <div class="sub-current-zh" id="hud-curr-zh"></div>
+          <div class="sub-current-en" id="hud-curr-en"></div>
+          <div class="sub-streaming-footer">
+            <span id="hud-draft-line"></span>
+            <span style="font-size:11.5px;color:#7dd3fc;font-family:monospace;" id="hud-slice-timer">Buffer: 2.8s / 7.0s 软切片阈值</span>
+          </div>
+        </div>
+
+        <!-- View 2: Workbench + Deal Pinboard -->
+        <div class="hud-workbench-grid" id="hud-view-wb">
+          <div class="wb-left" id="wb-history-list"></div>
+          <div class="wb-right">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;">
+                <span style="font-size:13px;font-weight:700;color:#f8fafc;">📌 实时提取询盘速记板</span>
+                <span style="font-size:11px;color:#38bdf8;">自动识别原药/规格/条款</span>
+              </div>
+              <div id="wb-pin-list"></div>
+            </div>
+            <div class="wa-reply-box">
+              <div style="font-size:11.5px;font-weight:700;color:#6ee7b7;">💬 一键生成 WhatsApp 英文文字确认（彻底防听错）：</div>
+              <div class="wa-reply-pre" id="wb-wa-text"></div>
+              <button class="btn btn-primary" style="width:100%;justify-content:center;" id="btn-copy-wa" onclick="copyWaReply()">📋 复制确认话术（切回 WhatsApp 粘贴即发）</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- View 3: Standby Mini Pill -->
+      <div class="hud-overlay hud-pill-only" id="hud-view-pill">
+        <div class="hud-title-left">
+          <span class="live-dot"></span>
+          <span style="font-size:13px;">AgroBridge 后台守护中</span>
+          <span class="eq-bars"><i></i><i></i><i></i><i></i></span>
+        </div>
+        <span style="font-size:11.5px;color:#94a3b8;">检测到 WhatsApp 通话语音自动展开 · <strong style="color:#6ee7b7;">Alt+Space</strong></span>
+      </div>
+
+      <!-- Simulated Windows 11 Taskbar -->
+      <div class="win11-taskbar">
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span>🪟 Windows 11 桌面环境模拟</span>
+          <span style="color:#64748b;">|</span>
+          <span style="color:#94a3b8;">图例：<span class="tag-chem" style="font-size:10.5px;">有效成分/剂型</span> <span class="tag-qty" style="font-size:10.5px;">数量/包装</span> <span class="tag-trade" style="font-size:10.5px;">价格/条款/登记证</span></span>
+        </div>
+        <div class="win11-tray">
+          <span class="tray-agro">🟢 AgroBridge 托盘驻留 (28MB)</span>
+          <span>🔊 耳机正常听音 100%</span>
+          <span>18:10</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03: OpenAI Realtime Buffering Engine & Interactive State Machine Simulator -->
+  <section class="section" id="sec-buffer">
+    <div class="sec-header">
+      <div class="sec-eyebrow">03 · OpenAI Realtime Buffering & Concurrency Engine</div>
+      <h2 class="sec-title">核心技术攻坚：OpenAI 模型“五级缓冲与防腰斩”动态仿真</h2>
+      <p class="sec-desc">OpenAI Realtime 默认是“AI 语音对话助手模式”，直接用于同传会出现<strong>下一句开口把上一句翻译腰斩</strong>、<strong>并发报错丢字</strong>、<strong>长句 25 秒憋着不出字幕</strong>三大顽疾。点击下方仿真器直观对比两种缓冲机制的运行差异：</p>
+    </div>
+
+    <div class="card">
+      <div class="sim-controls">
+        <div class="tb-group">
+          <span class="tb-label">选择缓冲策略对比：</span>
+          <button class="btn active" id="sim-mode-good" onclick="setSimStrategy('good')">✅ 本方案：非打断双缓冲 + 7s 微波谷切片队列</button>
+          <button class="btn" id="sim-mode-bad" onclick="setSimStrategy('bad')">❌ 官方默认配置 (interrupt_response: true)</button>
+        </div>
+        <button class="btn btn-primary" onclick="startBufferSimulation()" id="btn-run-sim">▶ 注入 14 秒客户连续重口音语音流仿真</button>
+      </div>
+
+      <div class="sim-Pipeline">
+        <div class="sim-node" id="snode-1">
+          <div class="sim-node-head"><span>STAGE 1</span><span>Rust 采集端</span></div>
+          <div class="sim-node-title">无锁环形缓冲 RingBuffer</div>
+          <div class="meter-bg"><div class="meter-fill" id="smeter-1" style="width:25%;"></div></div>
+          <div style="font-size:12px;color:var(--text-sec);" id="stext-1">48kHz→24kHz PCM16 · 80ms/帧平稳发包</div>
+        </div>
+        <div class="sim-node" id="snode-2">
+          <div class="sim-node-head"><span>STAGE 2</span><span>切片决策器</span></div>
+          <div class="sim-node-title">Semantic VAD + 7s 波谷切片</div>
+          <div class="meter-bg"><div class="meter-fill" id="smeter-2" style="width:0%;"></div></div>
+          <div style="font-size:12px;color:var(--text-sec);" id="stext-2">等待语音流入 (软阈值 7.0s / 硬阈值 12s)</div>
+        </div>
+        <div class="sim-node" id="snode-3">
+          <div class="sim-node-head"><span>STAGE 3</span><span>客户端状态机</span></div>
+          <div class="sim-node-title">非打断串行响应队列</div>
+          <div class="meter-bg"><div class="meter-fill" id="smeter-3" style="width:0%;"></div></div>
+          <div style="font-size:12px;color:var(--text-sec);" id="stext-3">ActiveResponse: 空闲 | 待译队列 Q: 0</div>
+        </div>
+        <div class="sim-node" id="snode-4">
+          <div class="sim-node-head"><span>STAGE 4</span><span>上下文与长连接</span></div>
+          <div class="sim-node-title">音频滑窗瘦身 & 45m 热备</div>
+          <div class="meter-bg"><div class="meter-fill" id="smeter-4" style="width:30%;"></div></div>
+          <div style="font-size:12px;color:var(--text-sec);" id="stext-4">保留近 6 轮文本摘要 · 已删旧音频省费 78%</div>
+        </div>
+      </div>
+
+      <div class="sim-log-box" id="sim-console">
+        <div class="log-entry log-info">[就绪] 点击右上角「▶ 注入 14 秒客户连续重口音语音流仿真」，观察客户“说完第 1 句仅停顿 0.3 秒紧接连说 10 秒长句”时的真实缓冲调度过程。</div>
+      </div>
+
+      <!-- Detailed 5 Engineering Solutions Table -->
+      <div class="trap-grid">
+        <div class="trap-row">
+          <div><strong style="color:var(--brand);">① 解决“翻译被下一句腰斩”</strong><br><span style="font-size:12px;color:var(--text-muted);">非打断纯文本模式</span></div>
+          <div style="font-size:13px;color:var(--text-sec);"><strong>痛点：</strong>默认配置下，第一句中文刚吐出半句（需 ~0.5s），客户已开口说第二句，服务端触发 <code>speech_started</code> 直接取消上一句。</div>
+          <div style="font-size:13px;"><strong>方案：</strong>配置 <code>modalities: ["text"]</code>（纯文本提速 3~4 倍）+ <code>interrupt_response: false</code> + <code>create_response: false</code>，彻底禁止服务端自动打断正在输出的字幕。</div>
+        </div>
+        <div class="trap-row">
+          <div><strong style="color:var(--brand);">② 解决“并发请求冲突丢句”</strong><br><span style="font-size:12px;color:var(--text-muted);">音频双缓冲 + 串行出队</span></div>
+          <div style="font-size:13px;color:var(--text-sec);"><strong>痛点：</strong>OpenAI 单会话同一时刻只允许 1 个活跃 Response；上一句未完成时直接发 <code>response.create</code> 会报错丢弃。</div>
+          <div style="font-size:13px;"><strong>方案：</strong>输出第 1 句字幕时，第 2 句音频照常 <code>append</code> 进服务端 <code>input_audio_buffer</code> 零丢失；切片生成的 Item 排入本地队列，收到 <code>response.done</code> 瞬间微秒级触发下一句翻译。</div>
+        </div>
+        <div class="trap-row">
+          <div><strong style="color:var(--brand);">③ 解决“长篇连说憋 30s 不出字”</strong><br><span style="font-size:12px;color:var(--text-muted);">7s 微波谷软切片 + 250ms 重叠</span></div>
+          <div style="font-size:13px;color:var(--text-sec);"><strong>痛点：</strong>巴铁/中东客户语速快、一口气连说 30 秒不换气，VAD 一直等不到句尾，业务员盯空白屏幕干着急。</div>
+          <div style="font-size:13px;"><strong>方案：</strong>单句超 <strong>7.0 秒</strong>后，本地 RMS 能量检测器一旦捕捉到 <strong>≥120ms 微弱换气波谷</strong>即主动强制 Commit 切分；12 秒硬兜底并在切点保留 <strong>250ms 音频重叠帧</strong>防切碎化学单词。</div>
+        </div>
+        <div class="trap-row">
+          <div><strong style="color:var(--brand);">④ 解决“跨国弱网抖动丢音频”</strong><br><span style="font-size:12px;color:var(--text-muted);">Rust 80ms 定长无锁环形缓冲</span></div>
+          <div style="font-size:13px;color:var(--text-sec);"><strong>痛点：</strong>包太小（10ms）帧头开销大易阻塞；包太大（1s）直接拉高首字延迟；国内跨境网络偶发闪断会吞字。</div>
+          <div style="font-size:13px;"><strong>方案：</strong>采用 <strong>80ms（3840 Bytes PCM16）黄金发包粒度</strong>；本地内存开辟 15 秒无锁 RingBuffer，网络抖动时本地积压、恢复后平滑追帧泄洪。</div>
+        </div>
+        <div class="trap-row">
+          <div><strong style="color:var(--brand);">⑤ 解决“长聊延迟变慢与 60m 断连”</strong><br><span style="font-size:12px;color:var(--text-muted);">滑窗删旧音频 + 45m 双连接热切</span></div>
+          <div style="font-size:13px;color:var(--text-sec);"><strong>痛点：</strong>通话 20 分钟后历史音频堆满上下文，导致响应越来越慢、重复计费暴涨，且 60 分钟触发官方强制断连。</div>
+          <div style="font-size:13px;"><strong>方案：</strong>每译完一句即调用 <code>conversation.item.delete</code> 删除 2 轮前的重音频节点，仅留近 6 轮文本摘要；通话满 45 分钟后台静默预热新 WebSocket，趁静音间隙毫秒级无感切流。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04: Windows First Architecture & Audio Isolation Interactive Demo -->
+  <section class="section" id="sec-wasapi">
+    <div class="sec-header">
+      <div class="sec-eyebrow">04 · Windows-First Architecture (Phase 2 macOS Ready)</div>
+      <h2 class="sec-title">Windows 首发零声卡方案：WASAPI 进程级音频隔离演示与跨平台架构</h2>
+      <p class="sec-desc">利用 Windows 10 (2004+) / Windows 11 原生 <code>ActivateAudioInterfaceAsync</code> 进程环回接口，无需安装 VB-Cable 等任何虚拟声卡驱动。点击下方任意电脑音源测试过滤效果：</p>
+    </div>
+
+    <div class="card">
+      <div class="wasapi-diagram">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;color:var(--text-muted);margin-bottom:10px;">第一步：点击模拟电脑上同时发出的声音</div>
+          <button class="audio-source-btn selected-pass" id="src-wa" onclick="testAudioRoute('wa')">
+            <span>📞 WhatsApp.exe 客户通话声</span>
+            <span class="badge green">目标进程</span>
+          </button>
+          <button class="audio-source-btn" id="src-wx" onclick="testAudioRoute('wx')">
+            <span>🔔 WeChat.exe 微信消息提示音</span>
+            <span class="badge">干扰源</span>
+          </button>
+          <button class="audio-source-btn" id="src-web" onclick="testAudioRoute('web')">
+            <span>🎵 Chrome.exe 网页视频/系统通知</span>
+            <span class="badge">干扰源</span>
+          </button>
+          <button class="audio-source-btn" id="src-mic" onclick="testAudioRoute('mic')">
+            <span>🎙️ 本地麦克风（你自己说的英文）</span>
+            <span class="badge">我方声道</span>
+          </button>
+        </div>
+
+        <div style="background:var(--bg-card-alt);border:1px solid var(--border);border-radius:12px;padding:18px;display:flex;flex-direction:column;justify-content:center;">
+          <div style="font-size:12px;font-weight:700;color:var(--blue);margin-bottom:6px;">Windows 原生内核音频过滤器</div>
+          <div style="font-size:15px;font-weight:800;margin-bottom:8px;">WASAPI Process Loopback Filter</div>
+          <div style="font-size:12.5px;font-family:monospace;color:var(--text-sec);background:var(--bg-page);padding:10px;border-radius:8px;border:1px solid var(--border);">
+            Mode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE<br>
+            Target: WhatsApp.exe (含子进程语音渲染树)
+          </div>
+          <div id="route-verdict" style="margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--brand-soft);color:var(--brand-text);font-size:13px;font-weight:600;">
+            ✅ 已精准放行！仅提取 WhatsApp 客户语音送入 24kHz 重采样缓冲池，耳机听音完全不受影响。
+          </div>
+        </div>
+
+        <div style="background:var(--bg-card-alt);border:1px solid var(--border);border-radius:12px;padding:18px;">
+          <div style="font-size:12px;font-weight:700;color:var(--brand);margin-bottom:6px;">先 Windows 后 macOS 零返工架构</div>
+          <div style="font-size:14.5px;font-weight:800;margin-bottom:8px;">Tauri v2 (Rust 后端 + React 前端)</div>
+          <ul class="pain-list" style="font-size:12.5px;">
+            <li><strong>安装包仅 ~9 MB：</strong>比 Electron 轻量 90%，冷启动 &lt; 0.5 秒。</li>
+            <li><strong>90% 核心代码双端共享：</strong>Rust 音频环形缓冲、7s 微波谷切片、OpenAI 串行调度器与整套毛玻璃 UI 完全跨平台。</li>
+            <li><strong>10% 平台适配接口隔离：</strong>一期实现 Windows <code>WasapiCapture</code> + Win32 鼠标穿透置顶窗；二期仅需替换一个 <code>MacCoreAudioTap</code> 模块即可平移至 macOS。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05: Agrochemical Glossary & Accent Correction Lab -->
+  <section class="section" id="sec-agro">
+    <div class="sec-header">
+      <div class="sec-eyebrow">05 · Agrochemical Domain & Accent Engine</div>
+      <h2 class="sec-title">农化术语 × 巴铁/阿拉伯口音纠偏对比及核心 Prompt 设计</h2>
+      <p class="sec-desc">内置 800+ ISO 国际通用农药原药名、剂型与外贸单证词库，同时支持业务员一键导入自家工厂的《主营产品配方 Excel 表》动态注入会话。</p>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;overflow-x:auto;">
+      <table class="dict-table">
+        <thead>
+          <tr>
+            <th>客户地区与口音特征</th>
+            <th>通话原声发音（音素偏移）</th>
+            <th>普通实时字幕翻车结果 ❌</th>
+            <th>AgroBridge 语境+农化词库纠偏结果 ✅</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="badge amber">🇸🇦 阿拉伯 (/p/→/b/)</span></td>
+            <td><code>"Best brice for Fibronil eighty WB"</code></td>
+            <td style="color:var(--danger);">"纤维蛋白 80 WB 的最佳大米/价格"</td>
+            <td><strong style="color:var(--brand);">氟虫腈 (Fipronil) 80% WP（可湿性粉剂）</strong> 最优报价</td>
+          </tr>
+          <tr>
+            <td><span class="badge green">🇵🇰 巴基斯坦 (南亚计量)</span></td>
+            <td><code>"Emamectin five WDG, two lakh sachets"</code></td>
+            <td style="color:var(--danger);">"艾玛菌素 5 WDG，两只云雀 (lark) 袋"</td>
+            <td><strong style="color:var(--brand);">甲维盐 (Emamectin Benzoate) 5% WDG，20万袋 (2 Lakh)</strong></td>
+          </tr>
+          <tr>
+            <td><span class="badge green">🇵🇰 巴基斯坦 (近似原药)</span></td>
+            <td><code>"Glufosinate twenty SL, Form seventeen ready"</code></td>
+            <td style="color:var(--danger);">"草甘膦 (Glyphosate 误识别) 20 SL，表格17就绪"</td>
+            <td><strong style="color:var(--brand);">草铵膦 (Glufosinate-ammonium) 200g/L SL，巴基斯坦 Form 17 进口登记已就绪</strong></td>
+          </tr>
+          <tr>
+            <td><span class="badge amber">🇸🇦 中东 (阿语商务词)</span></td>
+            <td><code>"200L drum FOB Qingdao, if good khalas one FCL"</code></td>
+            <td style="color:var(--danger);">"200升鼓青岛离岸价，如果好卡拉斯一个整柜"</td>
+            <td><strong style="color:var(--brand);">200升大桶装 FOB 青岛价，价格合适今天直接敲定 (Khalas) 1个整柜</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+        <div>
+          <strong style="font-size:15px;">OpenAI Realtime 生产级初始化配置载荷（含口音映射与防打断指令）</strong>
+          <div style="font-size:12.5px;color:var(--text-sec);">可直接交付开发团队用于 WebSocket <code>session.update</code> 初始化</div>
+        </div>
+        <button class="btn" id="btn-copy-json" onclick="copySessionJson()">📋 复制 JSON 配置源码</button>
+      </div>
+      <pre class="code-block" id="session-json-code">{
+  "type": "session.update",
+  "session": {
+    "modalities": ["text"],
+    "input_audio_format": "pcm16",
+    "turn_detection": {
+      "type": "semantic_vad",
+      "eagerness": "medium",
+      "create_response": false,
+      "interrupt_response": false
+    },
+    "instructions": "你是专精于【农药与农化进出口外贸】的实时同传字幕引擎。音频来自巴基斯坦或阿拉伯买家的 WhatsApp 通话。严格执行：\n1. 只输出精准中文外贸字幕（严禁像助手一样搭话），涉及农药品种/规格时在句末附标准英文核对项。\n2. 口音纠偏：阿拉伯口音常把 /p/ 读作 /b/（Fibronil->Fipronil 氟虫腈, Brice->Price, WB->WP 可湿性粉剂, Backing->Packing）；巴基斯坦口音 1 Lakh 自动换算标注为【10万 (1 Lakh)】，1 Crore 标注为【1000万 (1 Crore)】，Form 17/9 标注为巴基斯坦农药进口登记证；阿语/乌尔都语词（Inshallah/Wallahi/Khalas/Bhai）按商务语境自然意译。\n3. 农化高危词精准区分：严格区分 Glyphosate(草甘膦) 与 Glufosinate-ammonium(草铵膦)、Abamectin(阿维菌素) 与 Emamectin Benzoate(甲维盐)，准确识别 EC/SC/WDG/WP/SL/FS/TC 剂型与 CIF/FOB/LC/ICAMA/COA/MSDS 条款。\n4. 企业自定义主营配方优先表：{{COMPANY_PRODUCT_GLOSSARY}}"
+  }
+}</pre>
+    </div>
+  </section>
+
+  <!-- 06: Cost Calculator & Implementation Roadmap -->
+  <section class="section" id="sec-cost">
+    <div class="sec-header">
+      <div class="sec-eyebrow">06 · Cost Estimation & Delivery Roadmap</div>
+      <h2 class="sec-title">实时使用成本测算器 & “先 Windows 后 macOS”实施路线图</h2>
+      <p class="sec-desc">得益于关闭语音输出（<code>modalities: ["text"]</code>）与历史音频滑窗清理策略，API 调用成本被压缩至极低水平。拖动滑块测算你的真实月度开销：</p>
+    </div>
+
+    <div class="card">
+      <div class="calc-layout">
+        <div>
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>每日 WhatsApp 外贸通话时长</span>
+              <span style="color:var(--brand);font-weight:800;" id="lbl-mins">45 分钟 / 天</span>
+            </div>
+            <input type="range" min="10" max="240" step="5" value="45" id="rng-mins" oninput="updateCost()">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>团队使用人数（外贸业务员席位）</span>
+              <span style="color:var(--brand);font-weight:800;" id="lbl-seats">1 人</span>
+            </div>
+            <input type="range" min="1" max="20" step="1" value="1" id="rng-seats" oninput="updateCost()">
+          </div>
+
+          <div class="tb-group" style="margin-top:10px;">
+            <span class="tb-label">模型档位：</span>
+            <button class="btn active" id="tier-pro" onclick="setModelTier('pro')">旗舰高精版 (gpt-realtime · 重口音首选)</button>
+            <button class="btn" id="tier-mini" onclick="setModelTier('mini')">轻量经济版 (gpt-realtime-mini)</button>
+          </div>
+        </div>
+
+        <div class="grid-2" style="gap:12px;">
+          <div class="kpi-card" style="background:var(--bg-card-alt);">
+            <div class="kpi-val" id="cost-per-min">¥0.36</div>
+            <div class="kpi-label">折合每分钟通话翻译成本</div>
+          </div>
+          <div class="kpi-card" style="background:var(--bg-card-alt);">
+            <div class="kpi-val" id="cost-per-call">¥5.40</div>
+            <div class="kpi-label">单通 15 分钟外贸询盘电话成本</div>
+          </div>
+          <div class="kpi-card" style="background:var(--bg-card-alt);grid-column:span 2;">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
+              <div>
+                <div class="kpi-val" style="font-size:28px;" id="cost-monthly">¥356 / 月</div>
+                <div class="kpi-label">预计月度总 API 费用（按每月 22 个工作日计）</div>
+              </div>
+              <span class="badge green" id="cost-saved">已通过音频滑窗删除省下约 ¥1,120/月</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Roadmap -->
+      <div style="margin-top:28px;padding-top:22px;border-top:1px solid var(--border);">
+        <h3 style="margin:0 0 4px;font-size:16.5px;">分阶段落地计划（Windows 优先交付，二期无缝扩展 macOS）</h3>
+        <div class="roadmap-grid">
+          <div class="rm-step">
+            <div class="rm-phase">PHASE 1 · 第 1 周 (Windows 核心)</div>
+            <div class="rm-title">Win10/11 拾音与缓冲链路</div>
+            <ul class="rm-ul">
+              <li>开发 WASAPI <code>WhatsApp.exe</code> 进程拾音器</li>
+              <li>Rust 24kHz 重采样 + 80ms 环形缓冲池</li>
+              <li>OpenAI 非打断串行状态机与基础悬浮窗</li>
+            </ul>
+          </div>
+          <div class="rm-step">
+            <div class="rm-phase">PHASE 2 · 第 2 周 (农化与口音)</div>
+            <div class="rm-title">专业词库与长句切片优化</div>
+            <ul class="rm-ul">
+              <li>7s 微波谷长句自动切分 + 250ms 重叠帧</li>
+              <li>内置 800+ 农化词库与企业 Excel 词表导入</li>
+              <li>中英双轨胶囊高亮 + Win32 鼠标穿透置顶</li>
+            </ul>
+          </div>
+          <div class="rm-step">
+            <div class="rm-phase">PHASE 3 · 第 3 周 (业务闭环)</div>
+            <div class="rm-title">谈单工作台与网络网关</div>
+            <ul class="rm-ul">
+              <li>上线“AI 询盘速记板”与一键英文确认复制</li>
+              <li>历史音频滑窗清理 + 45 分钟热备切流</li>
+              <li>跨境轻量代理中转配置与安装包签名打包</li>
+            </ul>
+          </div>
+          <div class="rm-step">
+            <div class="rm-phase">PHASE 4 · 后期规划 (macOS 移植)</div>
+            <div class="rm-title">macOS 版平滑扩展 (~1周)</div>
+            <ul class="rm-ul">
+              <li>90% Rust 缓冲状态机与 UI 代码直接复用</li>
+              <li>接入 macOS <code>CoreAudio Process Tap</code></li>
+              <li>适配 macOS 原生毛玻璃悬浮窗与权限引导</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  // Theme Switcher
+  function toggleTheme() {
+    const root = document.documentElement;
+    const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    document.getElementById('theme-btn').textContent = next === 'dark' ? '☀️ 切换浅色模式' : '🌙 切换深色模式';
+  }
+
+  // =====================================================
+  // SECTION 2: UI/UX SANDBOX DATA & INTERACTIVITY
+  // =====================================================
+  const UI_CASES = {
+    pk: {
+      avatar: "AK",
+      name: "Ahmed Khan · Lahore Agro Chemicals (巴基斯坦·拉合尔)",
+      raw: '<strong>人耳听到的重口音原声：</strong><br>"Salam bhai, we need <em>Emamectin five bercent WDG</em>, <em>two lakh</em> sachets, and <em>Glufosinate twenty SL</em> fifteen ton CIF Karachi, <em>Form 17</em> ready..."',
+      accentTag: "🇵🇰 巴基斯坦口音纠偏 + 农化词库 (860词)",
+      prevZh: "上一句 [04:15]：今年旁遮普省棉铃虫爆发比往年早，我们现有的吡虫啉和阿维菌素库存快见底了。",
+      currZh: '老兄你好，我们需要 <span class="tag-chem">甲维盐 5% WDG</span>（水分散粒剂），<span class="tag-qty">20万袋 (2 Lakh)</span> 小袋装；另外还要 <span class="tag-chem">草铵膦 200g/L SL</span> 大约 <span class="tag-qty">15 吨</span>，请报 <span class="tag-trade">CIF 卡拉奇</span> 价，我们的 <span class="tag-trade">Form 17 进口登记证</span> 已办妥。',
+      currEn: "[声学纠偏核对] Emamectin Benzoate 5% WDG (200,000 sachets) + Glufosinate-ammonium 200g/L SL (15 MT), CIF Karachi, Form 17 ready.",
+      draft: "🎙️ 下一句实时拾音缓冲中：如果船期能在下月 15 号前发出，这批单子我们做即期信用证 LC at sight...",
+      streamSteps: [
+        "老兄你好，我们需要...",
+        "老兄你好，我们需要 <span class='tag-chem'>甲维盐 5% WDG</span>，20万袋...",
+        "老兄你好，我们需要 <span class='tag-chem'>甲维盐 5% WDG</span>（水分散粒剂），<span class='tag-qty'>20万袋 (2 Lakh)</span> 小袋装；另外还要 草铵膦..."
+      ],
+      history: [
+        { meta: "04:15 · 切片 #8 (首字延迟 390ms)", zh: "今年旁遮普省棉铃虫爆发早，仓库现有的 <span class='tag-chem'>吡虫啉</span> 和 <span class='tag-chem'>阿维菌素</span> 库存快见底了。", en: "Imidacloprid & Abamectin stock running low in Punjab." },
+        { meta: "04:24 · 切片 #9 (首字延迟 410ms)", zh: "我们需要 <span class='tag-chem'>甲维盐 5% WDG</span> <span class='tag-qty'>20万袋 (2 Lakh)</span>；以及 <span class='tag-chem'>草铵膦 200g/L SL</span> <span class='tag-qty'>15 吨</span>，报 <span class='tag-trade'>CIF 卡拉奇</span>，<span class='tag-trade'>Form 17</span> 已备齐。", en: "Emamectin Benzoate 5% WDG (200k sachets) + Glufosinate 200g/L SL (15 MT), CIF Karachi." }
+      ],
+      pins: [
+        { head: "🧪 甲维盐 (Emamectin Benzoate) 5% WDG", specs: ["采购量: 20万袋 (原话 2 Lakh)", "包装: 铝箔小袋 (Sachets)"] },
+        { head: "🧪 草铵膦 (Glufosinate-ammonium) 200g/L SL", specs: ["采购量: 15 MT (吨)", "条款: CIF Karachi", "登记: Form 17 已就绪"] }
+      ],
+      waReply: "Hi Ahmed, confirming your inquiry from our call:\n1) Emamectin Benzoate 5% WDG — 200,000 sachets\n2) Glufosinate-ammonium 200g/L SL — 15 MT\nTerms: CIF Karachi (Form 17 ready). Checking best price & shipment schedule now."
+    },
+    ar: {
+      avatar: "MA",
+      name: "Mohammed Al-Mansoor · Riyadh Crop Protection (沙特·利雅得)",
+      raw: '<strong>人耳听到的重口音原声 (/p/→/b/ 混淆)：</strong><br>"Habibi, your <em>brice</em> for <em>Fibronil eighty WB</em> and <em>Abamectin 1.8 EC</em> is high wallahi. Give me best FOB Qingdao in <em>200L drum</em>, if good <em>khalas</em> one container today."',
+      accentTag: "🇸🇦 阿拉伯口音 (/p/→/b/ 纠偏) + 农化词库",
+      prevZh: "上一句 [02:18]：你们上批发的嘧菌酯悬浮剂（Azoxystrobin SC）农场反馈悬浮率很好，没有沉淀分层。",
+      currZh: '老朋友，说实话你们 <span class="tag-chem">氟虫腈 80% WP</span>（可湿性粉剂）和 <span class="tag-chem">阿维菌素 1.8% EC</span> 的报价偏高了。请按 <span class="tag-qty">200升大桶装</span> 给我最实在的 <span class="tag-trade">FOB 青岛</span> 底价，合适的话<span class="tag-trade">今天直接敲定 (Khalas)</span> 订 <span class="tag-qty">1 个整柜</span>。',
+      currEn: "[声学纠偏核对] Fipronil ('Fibronil') 80% WP ('WB') & Abamectin 1.8% EC, 200L drum, best FOB Qingdao price, 1x20'FCL firm order today.",
+      draft: "🎙️ 下一句实时拾音缓冲中：另外请把这两个产品的最新批次 COA 检测单和 MSDS 发我...",
+      streamSteps: [
+        "老朋友，说实话你们 氟虫腈...",
+        "老朋友，说实话你们 <span class='tag-chem'>氟虫腈 80% WP</span> 和 <span class='tag-chem'>阿维菌素 1.8% EC</span> 报价偏高了...",
+        "老朋友，说实话你们 <span class='tag-chem'>氟虫腈 80% WP</span> 和 <span class='tag-chem'>阿维菌素 1.8% EC</span> 的报价偏高了。请按 <span class='tag-qty'>200升大桶装</span>..."
+      ],
+      history: [
+        { meta: "02:18 · 切片 #4 (首字延迟 375ms)", zh: "你们上批发的 <span class='tag-chem'>嘧菌酯悬浮剂 (Azoxystrobin SC)</span> 农户反馈悬浮率很好，无分层沉淀。", en: "Last batch Azoxystrobin SC had great suspensibility." },
+        { meta: "02:27 · 切片 #5 (首字延迟 405ms)", zh: "老朋友，你们 <span class='tag-chem'>氟虫腈 80% WP</span> 和 <span class='tag-chem'>阿维菌素 1.8% EC</span> 价格偏高。按 <span class='tag-qty'>200升大桶</span> 给个 <span class='tag-trade'>FOB 青岛</span> 最优价，合适今天直接敲定 <span class='tag-qty'>1 个整柜</span>。", en: "Fipronil 80% WP & Abamectin 1.8% EC in 200L drums, FOB Qingdao, 1 FCL today." }
+      ],
+      pins: [
+        { head: "🧪 氟虫腈 (Fipronil) 80% WP [已纠偏 Fibronil WB]", specs: ["包装: 200L 大桶 (Drum)", "数量: 与阿维菌素拼 1 整柜"] },
+        { head: "🧪 阿维菌素 (Abamectin) 1.8% EC", specs: ["条款: FOB Qingdao 底价", "意向: 价格合适今日拍板 (Khalas)"] }
+      ],
+      waReply: "Dear Mohammed, glad the Azoxystrobin SC worked great! Confirming today's inquiry:\n1) Fipronil 80% WP\n2) Abamectin 1.8% EC\nPacking: 200L Drums | Qty: 1x20'FCL | Terms: Best FOB Qingdao + COA/MSDS."
+    },
+    long: {
+      avatar: "TM",
+      name: "Tariq Mahmood · Multan Cotton Care (15s 连珠炮不换气测试)",
+      raw: '<strong>客户一口气连说 15 秒不换气：</strong><br>"Brother listen we urgently need mixture formulation Imidacloprid plus Lambda cyhalothrin SC in one liter bottle twelve bottles per carton around twenty thousand liters shipment before June tenth..."',
+      accentTag: "⚡ 长句微波谷自动切片模式已激活 (Soft Split: 7.1s)",
+      prevZh: "前半分句 [07:02 · 7.1s 微波谷自动切出 #1]：兄弟听我说，我们急需复配制剂 吡虫啉 + 高效氯氟氰菊酯悬浮剂 (SC)，规格要 1 升瓶装、每箱 12 瓶...",
+      currZh: '后半分句 [07:09 · 紧接串行出队 #2]：总采购量大约 <span class="tag-qty">20,000 升</span>，必须保证在 <span class="tag-trade">6 月 10 日前装船发运</span>，付款走 <span class="tag-trade">30% 预付 TT + 70% 见提单副本</span>。',
+      currEn: "[声学纠偏核对] Total ~20,000 Liters (1L x 12 bottles/carton) Imidacloprid + Lambda-cyhalothrin SC, shipment before June 10, 30% TT advance + 70% against B/L copy.",
+      draft: "🎙️ 串行队列状态：连续长句已被平滑拆为 2 段无缝上屏，未发生 15 秒憋字空白...",
+      streamSteps: [
+        "后半分句 [紧接出队 #2]：总采购量大约 20,000 升...",
+        "后半分句 [紧接出队 #2]：总采购量大约 <span class='tag-qty'>20,000 升</span>，必须保证在 6 月 10 日前装船..."
+      ],
+      history: [
+        { meta: "07:02 · 7.1s 捕捉 130ms 换气波谷主动切片 #1", zh: "兄弟听我说，我们急需复配制剂 <span class='tag-chem'>吡虫啉 + 高效氯氟氰菊酯 SC</span>，<span class='tag-qty'>1升×12瓶/箱</span>...", en: "Mixture: Imidacloprid + Lambda-cyhalothrin SC, 1L x 12/carton..." },
+        { meta: "07:09 · 收到 #1 完成信号后 0.2ms 无缝续译 #2", zh: "总量约 <span class='tag-qty'>20,000 升</span>，必须在 <span class='tag-trade'>6月10日前装船</span>，付款 <span class='tag-trade'>30% TT 预付 + 70% 见提单副本</span>。", en: "20,000L total, ship before June 10, 30% TT + 70% B/L copy." }
+      ],
+      pins: [
+        { head: "🧪 吡虫啉 + 高效氯氟氰菊酯 复配 SC", specs: ["总量: 20,000 Liters (升)", "包装: 1L × 12 瓶/纸箱"] },
+        { head: "🚢 交期与付款要求", specs: ["交期: 6月10日前装船", "付款: 30% TT + 70% 见提单副本"] }
+      ],
+      waReply: "Hi Tariq, confirming your urgent mixture inquiry:\nProduct: Imidacloprid + Lambda-cyhalothrin SC\nQty & Packing: 20,000 Liters (1L x 12 bottles/carton)\nShipment: Before June 10 | Payment: 30% TT + 70% against B/L copy."
+    }
+  };
+
+  let curUiMode = 'bar';
+  let curUiCase = 'pk';
+  let showEnLine = true;
+  let isClickThrough = false;
+  let uiStreamTimer = null;
+
+  function renderUiSandbox() {
+    const c = UI_CASES[curUiCase];
+    document.getElementById('wa-avatar').textContent = c.avatar;
+    document.getElementById('wa-name').textContent = c.name;
+    document.getElementById('wa-raw').innerHTML = c.raw;
+    document.getElementById('hud-accent-tag').textContent = c.accentTag;
+    document.getElementById('hud-prev-zh').textContent = c.prevZh;
+    document.getElementById('hud-curr-zh').innerHTML = c.currZh;
+    const enEl = document.getElementById('hud-curr-en');
+    enEl.textContent = c.currEn;
+    enEl.style.display = showEnLine ? 'block' : 'none';
+    document.getElementById('hud-draft-line').innerHTML = c.draft + '<span class="blink-cursor"></span>';
+
+    document.getElementById('wb-history-list').innerHTML = c.history.map(h => `
+      <div class="wb-item">
+        <div class="wb-item-meta"><span>WhatsApp 客户声道</span><span>${h.meta}</span></div>
+        <div class="wb-item-zh">${h.zh}</div>
+        ${showEnLine ? `<div class="wb-item-en">${h.en}</div>` : ''}
+      </div>
+    `).join('');
+
+    document.getElementById('wb-pin-list').innerHTML = c.pins.map(p => `
+      <div class="pin-card">
+        <div class="pin-card-head">${p.head}</div>
+        <div class="pin-card-specs">${p.specs.map(s => `<span>• ${s}</span>`).join('')}</div>
+      </div>
+    `).join('');
+
+    document.getElementById('wb-wa-text').textContent = c.waReply;
+  }
+
+  function setUiMode(m) {
+    curUiMode = m;
+    ['bar', 'wb', 'pill'].forEach(k => {
+      document.getElementById('ui-mode-' + k).classList.toggle('active', k === m);
+    });
+    const hudBox = document.getElementById('hud-box');
+    const pillBox = document.getElementById('hud-view-pill');
+    if (m === 'pill') {
+      hudBox.style.display = 'none';
+      pillBox.style.display = 'flex';
+    } else {
+      hudBox.style.display = 'block';
+      pillBox.style.display = 'none';
+      document.getElementById('hud-view-bar').style.display = m === 'bar' ? 'block' : 'none';
+      document.getElementById('hud-view-wb').style.display = m === 'wb' ? 'grid' : 'none';
+    }
+  }
+
+  function setUiCase(c) {
+    if (uiStreamTimer) { clearInterval(uiStreamTimer); uiStreamTimer = null; }
+    curUiCase = c;
+    ['pk', 'ar', 'long'].forEach(k => {
+      document.getElementById('ui-case-' + k).classList.toggle('active', k === c);
+    });
+    const bufTag = document.getElementById('hud-buf-tag');
+    bufTag.className = 'hud-chip green';
+    bufTag.textContent = '⚡ 延迟 410ms · 串行队列空闲 (Q:0)';
+    renderUiSandbox();
+  }
+
+  function toggleEnLine() {
+    showEnLine = !showEnLine;
+    const btn = document.getElementById('btn-en-toggle');
+    btn.textContent = showEnLine ? '🔤 英文核对行: 开' : '🔤 英文核对行: 关';
+    renderUiSandbox();
+  }
+
+  function toggleClickThrough() {
+    isClickThrough = !isClickThrough;
+    const hudBox = document.getElementById('hud-box');
+    const btn = document.getElementById('btn-ghost-toggle');
+    const tag = document.getElementById('hud-ghost-tag');
+    hudBox.classList.toggle('click-through', isClickThrough);
+    hudBox.style.opacity = isClickThrough ? '0.74' : '1';
+    btn.textContent = isClickThrough ? '🖱️ 鼠标穿透: 已锁定' : '🖱️ 鼠标穿透: 关';
+    btn.classList.toggle('active', isClickThrough);
+    tag.textContent = isClickThrough ? '🔒 Win32 穿透态：鼠标可直接点击下方窗口 (Alt+S 解锁)' : '🔓 正常交互态 (Alt+S 开启鼠标穿透)';
+  }
+
+  function runLiveStreamDemo() {
+    if (curUiMode === 'pill') setUiMode('bar');
+    if (uiStreamTimer) { clearInterval(uiStreamTimer); uiStreamTimer = null; }
+    const c = UI_CASES[curUiCase];
+    const zhEl = document.getElementById('hud-curr-zh');
+    const enEl = document.getElementById('hud-curr-en');
+    const bufTag = document.getElementById('hud-buf-tag');
+    const timerEl = document.getElementById('hud-slice-timer');
+
+    let idx = 0;
+    bufTag.className = 'hud-chip amber';
+    bufTag.textContent = '🔄 正在流式输出译文 #1 · 服务端并行缓冲下一句 (Q:1 不打断)';
+    timerEl.textContent = '⚡ 捕捉微停顿已 Commit -> response.text.delta 流式推送中';
+    enEl.textContent = '[正在对齐农化有效成分词库与计量单位...]';
+    zhEl.innerHTML = c.streamSteps[0] + '<span class="blink-cursor"></span>';
+
+    uiStreamTimer = setInterval(() => {
+      idx++;
+      if (idx < c.streamSteps.length) {
+        zhEl.innerHTML = c.streamSteps[idx] + '<span class="blink-cursor"></span>';
+      } else {
+        clearInterval(uiStreamTimer);
+        uiStreamTimer = null;
+        zhEl.innerHTML = c.currZh;
+        enEl.textContent = c.currEn;
+        bufTag.className = 'hud-chip green';
+        bufTag.textContent = '⚡ 定稿完成 (410ms) · 队列已自动衔接下一句 (Q:0)';
+        timerEl.textContent = 'Buffer: 1.9s / 7.0s 软切片阈值';
+      }
+    }, 560);
+  }
+
+  function copyWaReply() {
+    const txt = UI_CASES[curUiCase].waReply;
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
+    const btn = document.getElementById('btn-copy-wa');
+    btn.textContent = '✅ 已复制到剪贴板！可直接粘贴回 WhatsApp 发送';
+    setTimeout(() => { btn.textContent = '📋 复制确认话术（切回 WhatsApp 粘贴即发）'; }, 2200);
+  }
+
+  // =====================================================
+  // SECTION 3: BUFFER ENGINE DYNAMIC SIMULATOR
+  // =====================================================
+  let simStrategy = 'good';
+  let simInterval = null;
+
+  function setSimStrategy(s) {
+    simStrategy = s;
+    document.getElementById('sim-mode-good').classList.toggle('active', s === 'good');
+    document.getElementById('sim-mode-bad').classList.toggle('active', s === 'bad');
+  }
+
+  function startBufferSimulation() {
+    if (simInterval) { clearInterval(simInterval); simInterval = null; }
+    const consoleEl = document.getElementById('sim-console');
+    consoleEl.innerHTML = '';
+    [1,2,3,4].forEach(n => {
+      document.getElementById('snode-' + n).className = 'sim-node';
+    });
+
+    const stepsGood = [
+      {
+        node: 1, w1: 75, w2: 35, w3: 20, w4: 30,
+        t1: "80ms PCM16 帧持续入列 (无丢包)", t2: "客户说第1句 (3.4s) -> Semantic VAD 检出句尾", t3: "Active: 正在流式译第1句 | Q: 0", t4: "Context 轻量保持中",
+        log: "<span class='log-info'>[00.0s ~ 03.4s]</span> 客户说完第 1 句（甲维盐 5% WDG 询盘），停顿 0.3s；客户端提交 Commit #1 并触发 <code>response.create(#1)</code>。"
+      },
+      {
+        node: 3, w1: 80, w2: 55, w3: 85, w4: 35,
+        t1: "第2句音频继续并行送入服务端", t2: "第2句已连说 4.5s (未达 7s 阈值)", t3: "Active: #1 译文输出中(不打断!) | Buffer 并行录 #2", t4: "Context 轻量保持中",
+        log: "<span class='log-ok'>[03.7s · 关键防腰斩]</span> 客户立刻开口连说第 2 句！因 <code>interrupt_response: false</code>，<strong>第 1 句中文字幕未被取消，完整流式上屏</strong>；同时第 2 句声音在服务端 <code>input_audio_buffer</code> 无缝累积。"
+      },
+      {
+        node: 2, w1: 80, w2: 95, w3: 60, w4: 40,
+        t1: "80ms 帧稳定传输 + 250ms 重叠帧就绪", t2: "⚡ 达 7.1s 捕捉 130ms 微换气波谷 -> 强制切片 #2a!", t3: "收到 #1 done -> 0.2ms 立即出队译 #2a", t4: "Context 轻量保持中",
+        log: "<span class='log-ok'>[10.8s · 破除长句憋字]</span> 客户第 2 句连说达 7.1 秒不换气！本地能量检测器捕捉到 130ms 微波谷，主动 Commit 切出 <code>#2a</code>（附 250ms 重叠防切词）并立即流式译出前半句，外贸员无需苦等！"
+      },
+      {
+        node: 4, w1: 40, w2: 20, w3: 15, w4: 85,
+        t1: "通话平稳待机", t2: "后半句 #2b (3.2s) 正常句尾收束", t3: "Active: #2b 译毕清空 | Q: 0", t4: "✅ 已自动 delete 2轮前旧音频 (省费 78%)",
+        log: "<span class='log-ok'>[14.0s · 全程零丢字闭环]</span> 后半句 <code>#2b</code> 紧接译完上屏，同时自动执行 <code>conversation.item.delete</code> 清理早期原始音频节点，将首字延迟永久锁死在 ~400ms。"
+      }
+    ];
+
+    const stepsBad = [
+      {
+        node: 1, warn: false, w1: 75, w2: 35, w3: 40, w4: 45,
+        t1: "音频推流中", t2: "第1句停顿 0.3s 触发服务端自动响应", t3: "服务端开始吐第1句前4个字...", t4: "历史音频未清理持续堆积",
+        log: "<span class='log-info'>[00.0s ~ 03.4s]</span> 客户说完第 1 句停顿 0.3 秒，服务端刚吐出半截字幕：<em>“老兄你好，我们需要甲维…”</em>"
+      },
+      {
+        node: 3, warn: true, w1: 80, w2: 60, w3: 100, w4: 60,
+        t1: "音频推流中", t2: "检测到第2句 speech_started!", t3: "❌ 致命问题：第1句响应被直接 CANCEL 腰斩!", t4: "无效残缺上下文堆积",
+        log: "<span class='log-err'>[03.7s · 发生字幕腰斩!]</span> 客户开口说第 2 句，因官方默认 <code>interrupt_response: true</code>，服务端瞬间中断第 1 句！核心规格“5% WDG 20万袋”直接丢失没显示！"
+      },
+      {
+        node: 2, warn: true, w1: 80, w2: 100, w3: 10, w4: 80,
+        t1: "音频推流中", t2: "❌ 客户连说 10.3s 不换气，VAD 一直死等!", t3: "屏幕长达 10 秒完全空白无字幕...", t4: "音频 Token 滚雪球计费中",
+        log: "<span class='log-err'>[03.7s ~ 14.0s · 长时间憋字空白]</span> 客户一口气连说 10 多秒不换气，没有本地微波谷强制切片，缓冲区一直憋着不触发翻译，业务员只能对着空白屏幕干着急。"
+      }
+    ];
+
+    const seq = simStrategy === 'good' ? stepsGood : stepsBad;
+    let i = 0;
+
+    function applyStep(st) {
+      [1,2,3,4].forEach(n => {
+        const el = document.getElementById('snode-' + n);
+        el.className = 'sim-node' + (st.node === n ? (st.warn ? ' warn' : ' lit') : '');
+      });
+      document.getElementById('smeter-1').style.width = st.w1 + '%';
+      document.getElementById('smeter-2').style.width = st.w2 + '%';
+      document.getElementById('smeter-3').style.width = st.w3 + '%';
+      document.getElementById('smeter-4').style.width = st.w4 + '%';
+      document.getElementById('smeter-2').style.background = st.warn ? 'var(--danger)' : 'var(--brand)';
+      document.getElementById('smeter-3').style.background = st.warn ? 'var(--danger)' : 'var(--brand)';
+      document.getElementById('stext-1').textContent = st.t1;
+      document.getElementById('stext-2').textContent = st.t2;
+      document.getElementById('stext-3').textContent = st.t3;
+      document.getElementById('stext-4').textContent = st.t4;
+
+      const div = document.createElement('div');
+      div.className = 'log-entry';
+      div.innerHTML = st.log;
+      consoleEl.appendChild(div);
+    }
+
+    applyStep(seq[0]);
+    simInterval = setInterval(() => {
+      i++;
+      if (i < seq.length) {
+        applyStep(seq[i]);
+      } else {
+        clearInterval(simInterval);
+        simInterval = null;
+      }
+    }, 1150);
+  }
+
+  // =====================================================
+  // SECTION 4: WASAPI AUDIO ISOLATION ROUTER TEST
+  // =====================================================
+  function testAudioRoute(src) {
+    ['wa', 'wx', 'web', 'mic'].forEach(k => {
+      document.getElementById('src-' + k).className = 'audio-source-btn';
+    });
+    const verdict = document.getElementById('route-verdict');
+    if (src === 'wa') {
+      document.getElementById('src-wa').classList.add('selected-pass');
+      verdict.style.background = 'var(--brand-soft)';
+      verdict.style.color = 'var(--brand-text)';
+      verdict.innerHTML = '✅ <strong>精准捕获放行！</strong> 匹配目标进程树 <code>WhatsApp.exe</code>，客户语音进入 24kHz 重采样缓冲队列，同时你的耳机照常清晰听音。';
+    } else if (src === 'wx') {
+      document.getElementById('src-wx').classList.add('selected-block');
+      verdict.style.background = 'var(--danger-soft)';
+      verdict.style.color = 'var(--danger)';
+      verdict.innerHTML = '🛡️ <strong>内核级直接丢弃！</strong> <code>WeChat.exe</code> 不在目标 PID 树内，微信消息“滴滴”声绝不会干扰外贸字幕。';
+    } else if (src === 'web') {
+      document.getElementById('src-web').classList.add('selected-block');
+      verdict.style.background = 'var(--danger-soft)';
+      verdict.style.color = 'var(--danger)';
+      verdict.innerHTML = '🛡️ <strong>内核级直接丢弃！</strong> 浏览器网页背景声与系统通知声被 WASAPI 进程过滤器完全隔离。';
+    } else {
+      document.getElementById('src-mic').classList.add('selected-block');
+      verdict.style.background = 'var(--blue-soft)';
+      verdict.style.color = 'var(--blue)';
+      verdict.innerHTML = '🔇 <strong>物理声道隔离！</strong> Loopback 只抓 WhatsApp 接收流，你自己的麦克风讲话不送入翻译 API，既省一半费用又彻底杜绝回声串词。';
+    }
+  }
+
+  // =====================================================
+  // SECTION 5 & 6: COPY JSON & COST CALCULATOR
+  // =====================================================
+  function copySessionJson() {
+    const code = document.getElementById('session-json-code').textContent;
+    if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+    const btn = document.getElementById('btn-copy-json');
+    btn.textContent = '✅ 已复制 JSON 配置源码';
+    setTimeout(() => { btn.textContent = '📋 复制 JSON 配置源码'; }, 2000);
+  }
+
+  let modelTier = 'pro';
+  function setModelTier(t) {
+    modelTier = t;
+    document.getElementById('tier-pro').classList.toggle('active', t === 'pro');
+    document.getElementById('tier-mini').classList.toggle('active', t === 'mini');
+    updateCost();
+  }
+
+  function updateCost() {
+    const mins = parseInt(document.getElementById('rng-mins').value, 10);
+    const seats = parseInt(document.getElementById('rng-seats').value, 10);
+    document.getElementById('lbl-mins').textContent = mins + ' 分钟 / 天';
+    document.getElementById('lbl-seats').textContent = seats + ' 人';
+
+    const perMinRmb = modelTier === 'pro' ? 0.36 : 0.14;
+    const monthly = Math.round(mins * seats * 22 * perMinRmb);
+    const saved = Math.round(monthly * 3.1);
+
+    document.getElementById('cost-per-min').textContent = '¥' + perMinRmb.toFixed(2);
+    document.getElementById('cost-per-call').textContent = '¥' + (perMinRmb * 15).toFixed(2);
+    document.getElementById('cost-monthly').textContent = '¥' + monthly.toLocaleString() + ' / 月';
+    document.getElementById('cost-saved').textContent = '已通过音频滑窗删除省下约 ¥' + saved.toLocaleString() + '/月';
+  }
+
+  // Init
+  renderUiSandbox();
+  updateCost();
+</script>
+</body>
+</html>
