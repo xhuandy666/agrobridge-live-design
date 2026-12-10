@@ -27,17 +27,6 @@ pub fn open(device: String) -> Result<Capture, Failure> {
     platform::open(device)
 }
 
-pub fn whatsapp_active() -> bool {
-    #[cfg(windows)]
-    {
-        platform::whatsapp_active()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 pub fn whatsapp_bounds() -> Option<[i32; 4]> {
     #[cfg(windows)]
     {
@@ -239,17 +228,6 @@ mod platform {
             );
         }
         Ok(sources)
-    }
-
-    pub fn whatsapp_active() -> bool {
-        let Ok(_apartment) = ComApartment::enter() else {
-            return false;
-        };
-        whatsapp::supported()
-            && DeviceEnumerator::new()
-                .ok()
-                .and_then(|e| whatsapp::discover(&e))
-                .is_some_and(|(_, active)| active)
     }
 
     pub fn open(device: String) -> Result<Capture, Failure> {

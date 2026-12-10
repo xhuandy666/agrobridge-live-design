@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { demo, desktop, type Device, type Settings, type TranslationEvent, type WindowMode } from "./desktop";
+import { demo, desktop, type CallSignal, type Device, type Settings, type TranslationEvent, type WindowMode } from "./desktop";
 import { assembleInquiry, type Accent, type Call, type Line } from "./inquiry";
 import { Preferences } from "./preferences";
 import { Workbench } from "./workbench";
@@ -12,6 +12,9 @@ const phaseText: Record<Phase, string> = {
   idle: "待机", connecting: "连接中", ready: "已就绪", stopping: "正在结束", paused: "已暂停", error: "会话中断",
 };
 const baseLine = { revision: 1, startSample: null, endSample: null, english: "", fields: [], gap: false };
+const zeroUsage = { input: 0, output: 0, cached: 0, audioInput: 0, textInput: 0,
+  cachedAudio: 0, cachedText: 0, audioOutput: 0, textOutput: 0 };
+const usageKeys = Object.keys(zeroUsage) as (keyof typeof zeroUsage)[];
 
 function captionText(line: Line | undefined) {
   if (!line) return null;
@@ -43,12 +46,13 @@ function App() {
   const [checked, setChecked] = useState(new Set<string>());
   const [shown, showLine] = useState<number | null>(null);
   const [level, setLevel] = useState(0);
+  const [pending, setPending] = useState(0);
   const [sentSamples, setSentSamples] = useState(0);
   const [accent, setAccent] = useState<Accent>("general");
   const [customer, setCustomer] = useState("");
   const [cloudVad, setCloudVad] = useState(false);
   const [autoWake, setAutoWake] = useState(false);
-  const [callHint, setCallHint] = useState(false);
+  const [callHint, setCallHint] = useState<CallSignal>("none");
   const [english, showEnglish] = useState(true);
   const [textSize, setTextSize] = useState("normal");
   const [opacity, setOpacity] = useState(98);
@@ -62,6 +66,8 @@ function App() {
   const run = useRef<number | null>(null);
   const counter = useRef(0);
   const eventLog = useRef<Diagnostic[]>([]);
+  const usageTotals = useRef({ ...zeroUsage });
+  const usageReports = useRef(0);
   const painted = useRef(new Set<number>());
   const pendingAction = useRef<(action: string) => void>(() => {});
   const maxSequence = useRef(0);
@@ -78,8 +84,15 @@ function App() {
     : null, [metadata, lines, entries]);
 
   function log(value: Diagnostic) {
-    eventLog.current.push(value);
-    if (eventLog.current.length > 800) eventLog.current.shift();
+    eventLog.current.push({ webviewMs: Math.round(performance.now()), ...value });
+    // Keep the opening samples for comparison with long-call tail latency.
+    if (eventLog.current.length > 32_000) eventLog.current.splice(256, 512);
+  }
+
+  function copyDiagnostics() {
+    const summary = { type: "summary", beganAt: metadata?.beganAt, endedAt: metadata?.endedAt,
+      sentSamples, usageReports: usageReports.current, ...usageTotals.current };
+    void copy(JSON.stringify([...eventLog.current, summary], null, 2));
   }
 
   function chooseMode(next: WindowMode) {
@@ -107,11 +120,12 @@ function App() {
 
   useEffect(() => {
     if (!autoWake || locked || deviceId !== "whatsapp") {
-      setCallHint(false);
+      setCallHint("none");
       return;
     }
     let watching = true;
     let consecutive = 0;
+    let previousSignal: CallSignal = "none";
     let request = false;
     const task = window.setInterval(async () => {
       if (request) return;
@@ -119,14 +133,15 @@ function App() {
       try {
         const detected = await desktop.activeSource();
         if (watching) {
-          consecutive = detected ? consecutive + 1 : 0;
-          setCallHint(consecutive >= 3);
-          if (consecutive === 3) {
+          consecutive = detected === "none" ? 0 : detected === previousSignal ? consecutive + 1 : 1;
+          previousSignal = detected;
+          setCallHint(consecutive >= 2 ? detected : "none");
+          if (consecutive === 2) {
             chooseMode("default");
             desktop.wake().catch((error) => setError(String(error)));
           }
         }
-      } catch { if (watching) setCallHint(false); }
+      } catch { if (watching) setCallHint("none"); }
       finally { request = false; }
     }, 750);
     return () => { watching = false; window.clearInterval(task); };
@@ -184,6 +199,7 @@ function App() {
     setPhase(phase);
     setLevel(0);
     setWaiting("");
+    setPending(0);
     setSourceRecovery(false);
     setLines((prior) => prior.map((line) => line.finalText ? line
       : { ...line, text: "［此段未译］", english: "", fields: [], finalText: true, gap: true }));
@@ -198,6 +214,7 @@ function App() {
     const offset = resume ? maxSequence.current : 0;
     const sampleOffset = resume ? maxSample.current : 0;
     const priorSamples = resume ? sentSamples : 0;
+    const firstDeltas = new Set<number>();
     if (!resume) {
       const source = devices.find((device) => device.id === deviceId)?.name ?? "";
       const stamp = new Date().toISOString();
@@ -211,6 +228,8 @@ function App() {
       maxSample.current = 0;
       setSaved(false);
       eventLog.current = [];
+      usageTotals.current = { ...zeroUsage };
+      usageReports.current = 0;
       log({ type: "start", runId: callId, model: settings.model, source, webviewMs: Math.round(performance.now()) });
     } else {
       log({ type: "resume", webviewMs: Math.round(performance.now()) });
@@ -227,6 +246,7 @@ function App() {
       if (run.current !== id) return;
       switch (event.type) {
         case "ready":
+          setWaiting("");
           if (initialPhase.current !== "stopping") setPhase("ready");
           log(event);
           break;
@@ -238,7 +258,11 @@ function App() {
           const line = event.type === "caption" ? { ...baseLine, ...event, sequence }
             : { ...event, sequence, gap: false, startSample: event.startSample + sampleOffset, endSample: event.endSample + sampleOffset };
           if (line.text) updateLine(line);
-          log({ type: event.finalText ? "final" : "delta", sequence, atMs: event.atMs, webviewMs: Math.round(performance.now()) });
+          if (event.finalText) log({ type: "final", sequence, atMs: event.atMs });
+          else if (!firstDeltas.has(sequence) && /\p{Script=Han}/u.test(line.text)) {
+            firstDeltas.add(sequence);
+            log({ type: "delta", sequence, atMs: event.atMs });
+          }
           break;
         }
         case "gap":
@@ -260,7 +284,18 @@ function App() {
           setMetadata((record) => record && record.vocabulary !== event.version ? { ...record, vocabulary: event.version } : record);
           log(event);
           break;
-        case "usage": log(event); break;
+        case "queue":
+          setPending(event.pending);
+          log(event);
+          break;
+        case "usage":
+          for (const key of usageKeys) usageTotals.current[key] += event[key];
+          usageReports.current += 1;
+          log(event);
+          break;
+        case "transportRtt":
+          log(event);
+          break;
         case "stopping": setPhase("stopping"); setLevel(0); break;
         case "paused": log(event); finish("paused"); break;
         case "stopped": log(event); finish("idle"); break;
@@ -320,7 +355,7 @@ function App() {
     {mode !== "capsule" && <section className="transcript" aria-label="简体中文字幕"
       style={demo ? { backgroundColor: `rgba(17,27,41,${opacity / 100})` } : undefined}>
       <div className="transcript-top">
-        <span>{cloudVad ? "EN → 简体中文" : "简体中文字幕"}</span>
+        <span>{cloudVad ? "EN → 简体中文" : "简体中文字幕"}{pending > 1 ? ` · 待译 ${pending} 段` : ""}</span>
         <span className="audio-status"><span>{pass ? "点击穿透" : devices.find(({ id }) => id === deviceId)?.name}</span>
           <meter aria-label="采音电平" className="meter" min={0} max={1} value={Math.min(1, Math.sqrt(level) * 2.6)} /></span>
       </div>
@@ -357,7 +392,7 @@ function App() {
             {phase === "error" ? "重新开始" : "开始翻译"}
           </button>}
         </section>}
-      {callHint && <p className="notice">检测到 WhatsApp 持续播放声音。接通电话后可开始翻译。</p>}
+      {callHint !== "none" && <p className="notice">{callHint === "incoming" ? "检测到 WhatsApp 来电。接通后可开始翻译。" : "检测到 WhatsApp 通话，可以开始翻译。"}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {status && <p className="notice" role="status">{status}</p>}
       {settings?.supported && <>
@@ -374,7 +409,7 @@ function App() {
         </section>
         <div className="display-options">
           <label><input type="checkbox" checked={english} onChange={(event) => showEnglish(event.target.checked)} /> 英文核对</label>
-          {settings.detectSource && <label><input type="checkbox" checked={autoWake} onChange={(event) => setAutoWake(event.target.checked)} /> 播放提醒</label>}
+          {settings.detectSource && <label><input type="checkbox" checked={autoWake} onChange={(event) => setAutoWake(event.target.checked)} /> 通话提醒</label>}
           <label>字号<select value={textSize} onChange={(event) => setTextSize(event.target.value)}>
             <option value="small">小</option><option value="normal">中</option><option value="large">大</option></select></label>
           <label>窗口透明度<input type="range" min={40} max={98} value={opacity} onChange={(event) => setOpacity(+event.target.value)} /></label>
@@ -392,7 +427,7 @@ function App() {
           </div>
           {!!eventLog.current.length && <div className="diagnostics">
             <span>已送 {Math.floor(sentSamples / 24000)} 秒</span>
-            <button className="link-button" onClick={() => copy(JSON.stringify(eventLog.current, null, 2))}>复制诊断</button>
+            <button className="link-button" onClick={copyDiagnostics}>复制诊断</button>
           </div>}
         </footer>
         {preferences && !locked && <Preferences settings={settings} customer={customer} onKeyChange={(hasKey) => {

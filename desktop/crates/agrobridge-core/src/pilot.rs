@@ -1,39 +1,203 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
-use tokio::time::{MissedTickBehavior, timeout};
+use tokio::{sync::mpsc, task::JoinSet, time::MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::capture::{AudioFrame, FRAME_SAMPLES, SAMPLE_RATE};
 use crate::dialogue::{PILOT_INSTRUCTIONS, Subtitle, parse_subtitle, trim_overlap};
+use crate::pilot_link::{Command, Link, LinkEvent};
 use crate::realtime::{
-    ConnectionSettings, ServerEvent, Socket, connect, millis, receive, send, upload,
+    ApiError, ConnectError, ConnectionSettings, RateLimit, ServerEvent, Socket, connect, millis,
 };
-use crate::segment::{Segment, Segmenter};
+use crate::segment::{SegmentHead, SegmentUpdate, Segmenter};
 use crate::{Event, Failure, PilotSettings};
 
 const RETAINED_SAMPLES: u64 = SAMPLE_RATE as u64 * 15;
 const PRECONNECT: Duration = Duration::from_secs(45 * 60);
 const HARD_ROTATION: Duration = Duration::from_secs(58 * 60);
 const DRAIN_LIMIT: Duration = Duration::from_secs(18);
+const RESPONSE_LIMIT: Duration = Duration::from_secs(15);
+const COMMIT_LIMIT: Duration = Duration::from_secs(5);
+const ROTATION_DRAIN: Duration = Duration::from_secs(10);
 const MAX_PENDING: usize = 32;
-const RESPONSE_LIMIT: Duration = Duration::from_secs(14);
 
-struct Connection {
-    socket: Socket,
-    since: Instant,
-    model: String,
-    completed_items: VecDeque<String>,
+#[derive(Debug)]
+enum Submitted {
+    Unsent,
+    Waiting(Instant),
+    Committed(String),
 }
 
-struct Attempt {
+struct Job {
+    head: SegmentHead,
+    end: Option<u64>,
+    replay: Option<Vec<u8>>,
+    sent: usize,
     revision: u32,
-    audio: Arc<Segment>,
+    submitted: Submitted,
+}
+
+struct ResponseInFlight {
+    sequence: u64,
+    id: Option<String>,
+    requested: Instant,
+    draft: String,
+}
+
+#[derive(Default)]
+struct AudioPacer {
+    next: Option<Instant>,
+}
+
+impl AudioPacer {
+    fn ready(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    fn sent(&mut self, now: Instant, bytes: usize, speed: f64) {
+        self.next =
+            Some(now + Duration::from_secs_f64(bytes as f64 / 2.0 / SAMPLE_RATE as f64 / speed));
+    }
+}
+
+#[derive(Default)]
+struct Limits(BTreeMap<String, Instant>);
+
+impl Limits {
+    fn update(&mut self, bounds: Vec<RateLimit>, now: Instant) {
+        for bound in bounds {
+            if bound.remaining != Some(0) {
+                self.0.remove(&bound.name);
+            } else if let Some(seconds) = bound
+                .reset_seconds
+                .filter(|time| time.is_finite() && *time >= 0.0)
+            {
+                self.0.insert(bound.name, now + safe_delay(seconds));
+            }
+        }
+    }
+
+    fn until(&self, now: Instant) -> Option<Instant> {
+        self.0
+            .values()
+            .copied()
+            .filter(|instant| *instant > now)
+            .max()
+    }
+}
+
+fn safe_delay(seconds: f64) -> Duration {
+    // Provider-supplied values must fit the platform's monotonic clock.
+    Duration::from_secs_f64(seconds.min(f64::from(u32::MAX)))
+}
+
+struct PendingDelete {
+    id: String,
+    event_id: String,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct HistoryCleanup {
+    finished: VecDeque<String>,
+    pending: Option<PendingDelete>,
+    attempt: u64,
+    try_at: Option<Instant>,
+}
+
+impl HistoryCleanup {
+    fn confirm(&mut self, item_id: &str) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.id == item_id)
+        {
+            self.pending = None;
+        }
+        self.finished.retain(|id| id != item_id);
+    }
+
+    fn reply_to_error(&mut self, error: &ApiError, now: Instant) -> bool {
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        if error.event_id.as_ref() != Some(&pending.event_id) {
+            return false;
+        }
+        match error.code.as_deref() {
+            Some("item_not_found" | "conversation_item_not_found") => {
+                let id = pending.id.clone();
+                self.confirm(&id);
+            }
+            _ => {
+                self.pending = None;
+                self.try_at = Some(now + retry_hint(error).unwrap_or(Duration::from_secs(2)));
+            }
+        }
+        true
+    }
+
+    fn advance(&mut self, link: &Link, now: Instant) -> Result<(), Failure> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| now >= pending.deadline)
+        {
+            self.pending = None;
+        }
+        if self.finished.len() > 32 {
+            return Err(Failure::Translation);
+        }
+        if self.finished.len() <= 2
+            || self.pending.is_some()
+            || self.try_at.is_some_and(|at| now < at)
+        {
+            return Ok(());
+        }
+        if let Some(id) = self.finished.front() {
+            let event_id = format!("agrobridge-delete-{}", self.attempt + 1);
+            if link.enqueue(Command::Control(json!({
+                "event_id": event_id,
+                "type": "conversation.item.delete",
+                "item_id": id
+            })))? {
+                self.attempt += 1;
+                self.pending = Some(PendingDelete {
+                    id: id.clone(),
+                    event_id,
+                    deadline: now + Duration::from_secs(4),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Protocol {
+    writing: Option<u64>,
+    acknowledgements: VecDeque<u64>,
+    seen_items: VecDeque<String>,
+    active: Option<ResponseInFlight>,
+    cleanup: HistoryCleanup,
+    pacer: AudioPacer,
+    limits: Limits,
+}
+
+#[derive(Default)]
+struct Captions {
+    context: VecDeque<String>,
+    previous_chinese: String,
+    previous_english: String,
+}
+
+#[derive(Default)]
+struct PilotQueue {
+    jobs: VecDeque<Job>,
+    gaps: VecDeque<Gap>,
 }
 
 struct Gap {
@@ -43,46 +207,147 @@ struct Gap {
     end_sample: u64,
 }
 
-fn note_gap(gap: &mut Option<Gap>, audio: &Segment) {
-    let entry = gap.get_or_insert(Gap {
-        first_sequence: audio.sequence,
-        sequence: audio.sequence,
-        start_sample: audio.start,
-        end_sample: audio.end,
-    });
-    entry.first_sequence = entry.first_sequence.min(audio.sequence);
-    entry.sequence = entry.sequence.max(audio.sequence);
-    entry.start_sample = entry.start_sample.min(audio.start);
-    entry.end_sample = entry.end_sample.max(audio.end);
-}
-
-fn emit_gap(
-    gap: &mut Option<Gap>,
-    emit: &impl Fn(Event) -> Result<(), Failure>,
-) -> Result<(), Failure> {
-    if let Some(Gap {
-        first_sequence,
-        sequence,
-        start_sample,
-        end_sample,
-    }) = gap.take()
-    {
-        emit(Event::PilotGap {
-            first_sequence,
-            sequence,
-            start_sample,
-            end_sample,
-        })?;
+impl PilotQueue {
+    fn extend(&mut self, updates: Vec<SegmentUpdate>) {
+        for update in updates {
+            match update {
+                SegmentUpdate::Audio { head, pcm } => {
+                    if let Some(job) = self
+                        .jobs
+                        .back_mut()
+                        .filter(|job| job.head.sequence == head.sequence)
+                    {
+                        if let Some(replay) = &mut job.replay {
+                            replay.extend(pcm);
+                        }
+                    } else {
+                        self.jobs.push_back(Job {
+                            head,
+                            end: None,
+                            replay: Some(pcm),
+                            sent: 0,
+                            revision: 1,
+                            submitted: Submitted::Unsent,
+                        });
+                    }
+                }
+                SegmentUpdate::End { sequence, sample } => {
+                    if let Some(job) = self
+                        .jobs
+                        .back_mut()
+                        .filter(|job| job.head.sequence == sequence)
+                    {
+                        job.end = Some(sample);
+                    }
+                }
+            }
+        }
     }
-    Ok(())
-}
 
-type Translation = Result<(Connection, Subtitle, Value), Failure>;
+    fn discard(&mut self, job: Job, cursor: u64) {
+        let end = job.end.unwrap_or(cursor);
+        if let Some(gap) = self
+            .gaps
+            .back_mut()
+            .filter(|gap| gap.sequence + 1 == job.head.sequence)
+        {
+            gap.sequence = job.head.sequence;
+            gap.end_sample = end;
+        } else {
+            self.gaps.push_back(Gap {
+                first_sequence: job.head.sequence,
+                sequence: job.head.sequence,
+                start_sample: job.head.start,
+                end_sample: end,
+            });
+        }
+    }
+
+    fn publish_gaps(
+        &mut self,
+        emit: &impl Fn(Event) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        while let Some(gap) = self.gaps.front()
+            && self
+                .jobs
+                .front()
+                .is_none_or(|job| job.head.sequence > gap.sequence)
+        {
+            emit(Event::PilotGap {
+                first_sequence: gap.first_sequence,
+                sequence: gap.sequence,
+                start_sample: gap.start_sample,
+                end_sample: gap.end_sample,
+            })?;
+            self.gaps.pop_front();
+        }
+        Ok(())
+    }
+
+    fn expire(&mut self, cursor: u64, connected: bool) -> bool {
+        // Once a chunk ages out of the replay window, keep only metadata for
+        // requests that are still valid on the current connection.
+        let mut must_rebase = false;
+        for job in &mut self.jobs {
+            if cursor.saturating_sub(job.head.start) > RETAINED_SAMPLES {
+                if job.end.is_some() && !matches!(job.submitted, Submitted::Unsent) {
+                    job.replay = None;
+                } else if connected {
+                    must_rebase = true;
+                }
+            }
+        }
+        if !connected {
+            while self.jobs.front().is_some_and(|job| {
+                self.jobs.len() > MAX_PENDING
+                    || cursor.saturating_sub(job.head.start) > RETAINED_SAMPLES
+            }) {
+                if let Some(job) = self.jobs.pop_front() {
+                    self.discard(job, cursor);
+                }
+            }
+        }
+        must_rebase || (connected && self.jobs.len() > MAX_PENDING)
+    }
+
+    fn replay_after_disconnect(&mut self, cursor: u64) {
+        let old = std::mem::take(&mut self.jobs);
+        for mut job in old {
+            if job.replay.is_none()
+                || cursor.saturating_sub(job.head.start) > RETAINED_SAMPLES
+                || job.revision >= 4
+            {
+                self.discard(job, cursor);
+            } else {
+                if !matches!(job.submitted, Submitted::Unsent) {
+                    job.revision += 1;
+                }
+                job.sent = 0;
+                job.submitted = Submitted::Unsent;
+                self.jobs.push_back(job);
+            }
+        }
+    }
+
+    fn buffered_ms(&self) -> u64 {
+        (self
+            .jobs
+            .iter()
+            .map(|job| {
+                job.replay
+                    .as_ref()
+                    .map_or(0, |pcm| pcm.len().saturating_sub(job.sent))
+            })
+            .sum::<usize>()
+            / 48) as u64
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn stream_pilot(
     socket: Socket,
     settings: ConnectionSettings,
+    connected_model: String,
     vocabulary: Arc<RwLock<PilotSettings>>,
     frames: &mut mpsc::Receiver<AudioFrame>,
     capture_stop: &CancellationToken,
@@ -90,33 +355,32 @@ pub(crate) async fn stream_pilot(
     started: Instant,
     emit: &impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    let mut connection = Some(Connection {
-        socket,
-        since: Instant::now(),
-        model: settings.model.clone(),
-        completed_items: VecDeque::new(),
-    });
-    let mut opened_at = Instant::now();
-    let mut backup = None::<Connection>;
-    let mut connecting = JoinSet::new();
-    let mut translations = JoinSet::<Translation>::new();
-    let (update_tx, mut updates) = mpsc::channel::<(u64, u32, Event)>(64);
+    let mut current = Some(Link::new(socket, connected_model));
+    let mut protocol = Protocol::default();
+    let mut backup = None;
+    let mut connecting = JoinSet::<Result<Link, ConnectError>>::new();
+    let mut queue = PilotQueue::default();
     let mut segmenter = Segmenter::default();
-    let mut queue = VecDeque::<Attempt>::new();
-    let mut active = None::<Attempt>;
-    let mut recent = VecDeque::<String>::new();
-    let mut prior_english = String::new();
-    let mut discarded = None;
-    let mut capture_ended = false;
+    let mut captions = Captions::default();
     let mut closing = None::<Instant>;
+    let mut capture_ended = false;
+    let mut rotation_boundary = None::<Instant>;
     let mut next_connection = Instant::now();
     let mut retries = 0u32;
-    let mut sent_samples = 0;
-    let mut recovery_shown = false;
-    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut account_pause = None::<Instant>;
+    let mut sent_samples = 0u64;
+    let mut level = 0.0;
+    let mut last_queue = None;
+    let replay_speed = std::env::var("AGROBRIDGE_REPLAY_SPEED")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| (1.0..=4.0).contains(value))
+        .unwrap_or(2.5);
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
+        let mut failure = None;
         tokio::select! {
             _ = end.cancelled(), if closing.is_none() => {
                 closing = Some(Instant::now());
@@ -125,190 +389,468 @@ pub(crate) async fn stream_pilot(
             }
             incoming = frames.recv(), if !capture_ended => {
                 if let Some(frame) = incoming {
-                    if frame.first_sample != segmenter.cursor() {
-                        return Err(Failure::Capture);
-                    }
-                    let level = frame.level;
-                    queue.extend(segmenter.push(frame).into_iter().map(|audio| Attempt { revision: 1, audio: Arc::new(audio) }));
+                    if frame.first_sample != segmenter.cursor() { return Err(Failure::Capture); }
+                    level = frame.level;
+                    queue.extend(segmenter.push(frame));
                     emit(Event::Audio { level, sent_samples })?;
                 } else if closing.is_some() {
                     capture_ended = true;
-                    queue.extend(segmenter.finish().into_iter().map(|audio| Attempt { revision: 1, audio: Arc::new(audio) }));
+                    queue.extend(segmenter.finish());
                 } else {
                     return Err(Failure::Capture);
                 }
             }
-            Some((sequence, revision, event)) = updates.recv() => {
-                if active.as_ref().is_some_and(|job| job.audio.sequence == sequence && job.revision == revision) {
-                    emit(event)?;
+            incoming = link_event(&mut current), if current.is_some() => {
+                match incoming {
+                    Some(LinkEvent::AudioWritten(samples)) => {
+                        sent_samples += samples;
+                        emit(Event::Audio { level, sent_samples })?;
+                    }
+                    Some(LinkEvent::Rtt(millis)) => emit(Event::TransportRtt { millis })?,
+                    Some(LinkEvent::Provider(event)) => {
+                        failure = handle_event(event, &mut protocol, &mut queue, &mut captions, started, emit)?;
+                    }
+                    Some(LinkEvent::Failed(error)) => failure = Some((error, None)),
+                    None => failure = Some((Failure::Network, None)),
                 }
             }
-            Some(result) = translations.join_next(), if !translations.is_empty() => {
-                let attempt = active.take().ok_or(Failure::Translation)?;
-                match result.map_err(|_| Failure::Translation)? {
-                    Ok((current, subtitle, usage)) => {
-                        connection = Some(current);
-                        if !subtitle.chinese.is_empty() {
-                            emit_gap(&mut discarded, emit)?;
-                            let english = if attempt.audio.overlap != 0 {
-                                trim_overlap(&prior_english, &subtitle.english)
-                            } else {
-                                subtitle.english
-                            };
-                            prior_english.clone_from(&english);
-                            recent.push_back(format!("{} / {}", subtitle.chinese, english).chars().take(240).collect());
-                            if recent.len() > 6 { recent.pop_front(); }
-                            emit(caption_event(&attempt, Subtitle { english, ..subtitle }, true, started))?;
-                        } else {
-                            note_gap(&mut discarded, &attempt.audio);
-                        }
-                        sent_samples += attempt.audio.pcm.len() as u64 / 2;
-                        emit(Event::Audio { level: 0.0, sent_samples })?;
-                        if !usage.is_null() {
-                            emit(Event::Usage {
-                                input: usage["input_tokens"].as_u64().unwrap_or(0),
-                                output: usage["output_tokens"].as_u64().unwrap_or(0),
-                                cached: usage["input_token_details"]["cached_tokens"].as_u64().unwrap_or(0),
-                                audio_input: usage["input_token_details"]["audio_tokens"].as_u64().unwrap_or(0),
-                            })?;
-                        }
+            incoming = link_event(&mut backup), if backup.is_some() => {
+                let failure = match incoming {
+                    None => Some((Failure::Network, None)),
+                    Some(LinkEvent::Failed(error)) => Some((error, None)),
+                    Some(LinkEvent::Provider(ServerEvent::Error { error })) => {
+                        Some((error.failure(), retry_hint(&error)))
                     }
-                    Err(error) if terminal(&error) => return Err(error),
-                    Err(error) => {
-                        if segmenter.cursor().saturating_sub(attempt.audio.start) <= RETAINED_SAMPLES && attempt.revision < 4 {
-                            queue.push_front(Attempt { revision: attempt.revision + 1, ..attempt });
-                        } else {
-                            note_gap(&mut discarded, &attempt.audio);
-                        }
-                        retries = retries.saturating_add(1);
-                        next_connection = Instant::now() + backoff(retries, &error);
+                    _ => None,
+                };
+                if let Some((error, hint)) = failure {
+                    backup = None;
+                    rotation_boundary = None;
+                    retries = retries.saturating_add(1);
+                    next_connection = future_retry(retries, &error, hint, protocol.limits.until(Instant::now()));
+                    if matches!(error, Failure::RateLimit) {
+                        account_pause = Some(next_connection);
                     }
                 }
             }
-            Some(result) = connecting.join_next(), if !connecting.is_empty() => {
-                match result.map_err(|_| Failure::Network)? {
-                    Ok(new) => {
-                        backup = Some(new);
+            Some(opened) = connecting.join_next(), if !connecting.is_empty() => {
+                match opened.map_err(|_| Failure::Network)? {
+                    Ok(link) => {
+                        backup = Some(link);
                         retries = 0;
                     }
-                    Err(error) if terminal(&error) && connection.is_none() && active.is_none() => return Err(error),
+                    Err(error) if terminal(&error.failure) && current.is_none() => return Err(error.failure),
                     Err(error) => {
                         retries = retries.saturating_add(1);
-                        next_connection = Instant::now() + backoff(retries, &error);
+                        next_connection = future_retry(retries, &error.failure, error.retry_after, protocol.limits.until(Instant::now()));
+                        if matches!(error.failure, Failure::RateLimit) {
+                            account_pause = Some(next_connection);
+                        }
                     }
-                }
-            }
-            incoming = idle_socket(&mut connection), if connection.is_some() => {
-                if incoming.is_err() {
-                    connection = None;
-                    next_connection = Instant::now();
                 }
             }
             _ = tick.tick() => {}
         }
 
-        // Preserve order when an older segment is still being translated.
-        while queue.front().is_some_and(|job| {
-            segmenter.cursor().saturating_sub(job.audio.start) > RETAINED_SAMPLES
-                || queue.len() > MAX_PENDING
-        }) {
-            if let Some(job) = queue.pop_front() {
-                note_gap(&mut discarded, &job.audio);
+        let now = Instant::now();
+        let cursor = segmenter.cursor();
+        if closing.is_some_and(|at| now.duration_since(at) >= DRAIN_LIMIT) {
+            while let Some(job) = queue.jobs.pop_front() {
+                queue.discard(job, cursor);
             }
-        }
-        if closing.is_some_and(|time| time.elapsed() >= DRAIN_LIMIT) {
-            if let Some(job) = active.take() {
-                note_gap(&mut discarded, &job.audio);
-            }
-            for job in queue.drain(..) {
-                note_gap(&mut discarded, &job.audio);
-            }
-            emit_gap(&mut discarded, emit)?;
+            queue.publish_gaps(emit)?;
             return Ok(());
         }
-        if capture_ended && active.is_none() && queue.is_empty() {
-            emit_gap(&mut discarded, emit)?;
+        if capture_ended && queue.jobs.is_empty() {
+            queue.publish_gaps(emit)?;
             return Ok(());
         }
 
-        if active.is_none() {
-            if let Some(new) = backup.take() {
-                opened_at = new.since;
-                let model = new.model.clone();
-                // The in-flight request on the previous connection has already finished.
-                connection = Some(new);
-                recovery_shown = false;
-                emit(Event::Restored { model })?;
-            }
-            if opened_at.elapsed() >= HARD_ROTATION {
-                connection = None;
-            }
-            if queue.is_empty() {
-                emit_gap(&mut discarded, emit)?;
-            }
+        if queue.expire(cursor, current.is_some()) && failure.is_none() {
+            failure = Some((Failure::ResponseTimeout, None));
         }
-        let rotating =
-            opened_at.elapsed() >= PRECONNECT && (active.is_some() || connection.is_some());
-        let disconnected = active.is_none() && connection.is_none();
-        if (rotating || disconnected)
+        if failure.is_none() && (protocol.active.as_ref().is_some_and(|active| now.duration_since(active.requested) > RESPONSE_LIMIT)
+            || queue.jobs.iter().any(|job| matches!(job.submitted, Submitted::Waiting(at) if now.duration_since(at) > COMMIT_LIMIT)))
+        {
+            failure = Some((Failure::ResponseTimeout, None));
+        }
+
+        let hard_rotation = current
+            .as_ref()
+            .is_some_and(|link| now.duration_since(link.opened_at) >= HARD_ROTATION);
+        if backup.is_some()
+            && protocol.writing.is_none()
+            && current.is_some()
+            && rotation_boundary.is_none()
+        {
+            rotation_boundary = Some(now);
+        }
+        let drained_at_boundary = rotation_boundary.is_some()
+            && queue
+                .jobs
+                .iter()
+                .all(|job| matches!(job.submitted, Submitted::Unsent));
+        let rotation_timed_out =
+            rotation_boundary.is_some_and(|at| now.duration_since(at) >= ROTATION_DRAIN);
+        if hard_rotation || rotation_timed_out {
+            failure = failure.or(Some((Failure::Network, None)));
+        }
+        if let Some((error, hint)) = failure {
+            if terminal(&error) {
+                return Err(error);
+            }
+            current = None;
+            retries = retries.saturating_add(1);
+            next_connection = future_retry(retries, &error, hint, protocol.limits.until(now));
+            if matches!(error, Failure::RateLimit) {
+                account_pause = Some(next_connection);
+            }
+            queue.replay_after_disconnect(cursor);
+            emit(Event::Recovery {
+                queued_ms: queue.buffered_ms(),
+                switching: false,
+            })?;
+            protocol = Protocol::default();
+            rotation_boundary = None;
+        }
+
+        // On an ordinary rotation the old link drains at a segment boundary
+        // while capture continues locally. The standby never receives the
+        // tail of an utterance already submitted to the old link.
+        if (current.is_none() || drained_at_boundary)
+            && account_pause.is_none_or(|until| now >= until)
+            && let Some(link) = backup.take()
+        {
+            let model = link.model.clone();
+            current = Some(link);
+            protocol = Protocol::default();
+            rotation_boundary = None;
+            account_pause = None;
+            emit(Event::Restored { model })?;
+        }
+        queue.publish_gaps(emit)?;
+
+        let rotating = current
+            .as_ref()
+            .is_some_and(|link| now.duration_since(link.opened_at) >= PRECONNECT);
+        if (current.is_none() || rotating)
             && backup.is_none()
             && connecting.is_empty()
-            && Instant::now() >= next_connection
+            && now >= next_connection
+            && account_pause.is_none_or(|until| now >= until)
         {
-            let config = settings.clone();
+            let settings = settings.clone();
             connecting.spawn(async move {
-                let (socket, model) = connect(&config, true).await?;
-                Ok(Connection {
-                    socket,
-                    model,
-                    since: Instant::now(),
-                    completed_items: VecDeque::new(),
-                })
+                let (socket, model) = connect(&settings, true).await?;
+                Ok(Link::new(socket, model))
             });
-            let queued_ms = queue.front().map_or(0, |job| {
-                segmenter.cursor().saturating_sub(job.audio.start) / 24
-            });
-            if !recovery_shown || queued_ms > 0 {
+            emit(Event::Recovery {
+                queued_ms: queue.buffered_ms(),
+                switching: rotating,
+            })?;
+        }
+
+        if let Some(link) = &current {
+            let result = drive_link(
+                link,
+                &mut protocol,
+                &mut queue,
+                &captions,
+                &vocabulary,
+                now,
+                started,
+                replay_speed,
+                rotation_boundary.is_some(),
+                emit,
+            );
+            if let Err(error) = result {
+                if terminal(&error) {
+                    return Err(error);
+                }
+                retries = retries.saturating_add(1);
+                next_connection = future_retry(retries, &error, None, protocol.limits.until(now));
+                current = None;
+                protocol = Protocol::default();
+                rotation_boundary = None;
+                queue.replay_after_disconnect(cursor);
                 emit(Event::Recovery {
-                    queued_ms,
-                    switching: rotating,
+                    queued_ms: queue.buffered_ms(),
+                    switching: false,
                 })?;
-                recovery_shown = true;
             }
         }
-        if active.is_none()
-            && !queue.is_empty()
-            && let Some(current) = connection.take()
-            && let Some(attempt) = queue.pop_front()
-        {
-            let audio = Arc::clone(&attempt.audio);
-            let revision = attempt.revision;
-            let tx = update_tx.clone();
-            let history = recent
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let config = vocabulary
-                .read()
-                .map_err(|_| Failure::Configuration)?
-                .clone();
-            let (guidance, entries, characters) = config.guidance(&history);
-            emit(Event::Vocabulary {
-                version: config.version,
+        let queue_snapshot = (queue.jobs.len(), queue.buffered_ms() / 100);
+        if last_queue != Some(queue_snapshot) {
+            last_queue = Some(queue_snapshot);
+            emit(Event::Queue {
+                pending: queue_snapshot.0,
+                buffered_ms: queue_snapshot.1 * 100,
+            })?;
+        }
+    }
+}
+
+async fn link_event(link: &mut Option<Link>) -> Option<LinkEvent> {
+    link.as_mut()?.events.recv().await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drive_link(
+    link: &Link,
+    protocol: &mut Protocol,
+    queue: &mut PilotQueue,
+    captions: &Captions,
+    settings: &RwLock<PilotSettings>,
+    now: Instant,
+    started: Instant,
+    replay_speed: f64,
+    draining: bool,
+    emit: &impl Fn(Event) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    // Responses and audio are independent. A committed item can generate
+    // while subsequent packets continue to enter the server input buffer.
+    if protocol.active.is_none()
+        && protocol.limits.until(now).is_none()
+        && let Some(job) = queue.jobs.front()
+        && let Submitted::Committed(id) = &job.submitted
+    {
+        let history = captions
+            .context
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (version, guidance, entries, characters, tokens) = {
+            let vocabulary = settings.read().map_err(|_| Failure::Configuration)?;
+            let (guidance, entries, characters, tokens) = vocabulary.guidance(&history);
+            (
+                vocabulary.version.clone(),
+                guidance,
                 entries,
                 characters,
-            })?;
-            translations.spawn(async move {
-                let job = Attempt { audio, revision };
-                timeout(
-                    RESPONSE_LIMIT,
-                    translate(current, &job, guidance, history, started, tx),
-                )
-                .await
-                .map_err(|_| Failure::ResponseTimeout)?
+                tokens,
+            )
+        };
+        let sequence = job.head.sequence;
+        let instructions = format!(
+            "{PILOT_INSTRUCTIONS}\n{guidance}\nOverlap samples: {}.\nReference subtitles only:\n{history}",
+            job.head.overlap
+        );
+        if link.enqueue(Command::Control(json!({
+            "type": "response.create",
+            "response": {
+                "conversation": "none",
+                "metadata": {"sequence": sequence.to_string()},
+                "output_modalities": ["text"],
+                "input": [{"type": "item_reference", "id": id}],
+                "instructions": instructions
+            }
+        })))? {
+            protocol.active = Some(ResponseInFlight {
+                sequence,
+                id: None,
+                requested: now,
+                draft: String::new(),
             });
-            active = Some(attempt);
+            emit(Event::Vocabulary {
+                version,
+                entries,
+                characters,
+                tokens,
+            })?;
+            emit(Event::Requested {
+                sequence,
+                at_ms: millis(started),
+                vad_start_ms: Some(job.head.start / 24),
+                vad_end_ms: job.end.map(|end| end / 24),
+            })?;
+        }
+    }
+
+    let recovering_backlog = queue.buffered_ms() >= 120;
+    if (!draining || protocol.writing.is_some())
+        && let Some(job) = queue
+            .jobs
+            .iter_mut()
+            .find(|job| matches!(job.submitted, Submitted::Unsent))
+        && let Some(pcm) = &job.replay
+    {
+        let sequence = job.head.sequence;
+        if protocol.writing.is_some_and(|writing| writing != sequence) {
+            return Err(Failure::Translation);
+        }
+        if pcm.len() == job.sent && job.end.is_some() {
+            if link.enqueue(Command::Control(
+                json!({"type": "input_audio_buffer.commit"}),
+            ))? {
+                job.submitted = Submitted::Waiting(now);
+                protocol.acknowledgements.push_back(sequence);
+                protocol.writing = None;
+            }
+        } else if pcm.len() > job.sent && protocol.pacer.ready(now) {
+            let end = (job.sent + FRAME_SAMPLES * 2).min(pcm.len());
+            if link.enqueue(Command::Audio(pcm[job.sent..end].to_vec()))? {
+                let speed = if recovering_backlog {
+                    replay_speed
+                } else {
+                    1.0
+                };
+                protocol.pacer.sent(now, end - job.sent, speed);
+                job.sent = end;
+                protocol.writing = Some(sequence);
+            }
+        }
+    }
+    protocol.cleanup.advance(link, now)
+}
+
+type Recovery = Option<(Failure, Option<Duration>)>;
+
+fn handle_event(
+    event: ServerEvent,
+    protocol: &mut Protocol,
+    queue: &mut PilotQueue,
+    captions: &mut Captions,
+    started: Instant,
+    emit: &impl Fn(Event) -> Result<(), Failure>,
+) -> Result<Recovery, Failure> {
+    match event {
+        ServerEvent::Committed { item_id } if !protocol.seen_items.contains(&item_id) => {
+            let Some(sequence) = protocol.acknowledgements.pop_front() else {
+                return Ok(Some((Failure::Translation, None)));
+            };
+            let Some(job) = queue
+                .jobs
+                .iter_mut()
+                .find(|job| job.head.sequence == sequence)
+            else {
+                return Ok(Some((Failure::Translation, None)));
+            };
+            protocol.seen_items.push_back(item_id.clone());
+            if protocol.seen_items.len() > 64 {
+                protocol.seen_items.pop_front();
+            }
+            job.submitted = Submitted::Committed(item_id);
+        }
+        ServerEvent::ResponseCreated { response } => {
+            if let Some(active) = &mut protocol.active
+                && response
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("sequence"))
+                    .and_then(|id| id.parse::<u64>().ok())
+                    == Some(active.sequence)
+            {
+                active.id = Some(response.id);
+            }
+        }
+        ServerEvent::Delta { response_id, delta } => {
+            if let Some(active) = &mut protocol.active
+                && active.id.as_ref() == Some(&response_id)
+                && let Some(job) = queue
+                    .jobs
+                    .front()
+                    .filter(|job| job.head.sequence == active.sequence)
+            {
+                active.draft.push_str(&delta);
+                let subtitle =
+                    captions.deduplicate(job, parse_subtitle(&active.draft, false), false);
+                emit(caption_event(job, subtitle, false, started))?;
+            }
+        }
+        ServerEvent::Done { response } => {
+            if protocol
+                .active
+                .as_ref()
+                .and_then(|active| active.id.as_ref())
+                != Some(&response.id)
+            {
+                return Ok(None);
+            }
+            emit_usage(&response.usage, emit)?;
+            if response.status.as_deref() != Some("completed") {
+                let limit_code = response.status_details["error"]["code"].as_str()
+                    == Some("rate_limit_exceeded");
+                let error = if limit_code {
+                    Failure::RateLimit
+                } else {
+                    Failure::Translation
+                };
+                return Ok(Some((error, None)));
+            }
+            let active = protocol.active.take().ok_or(Failure::Translation)?;
+            let job = queue
+                .jobs
+                .pop_front()
+                .filter(|job| job.head.sequence == active.sequence)
+                .ok_or(Failure::Translation)?;
+            let text: String = response
+                .output
+                .iter()
+                .filter_map(|item| item["content"].as_array())
+                .flatten()
+                .filter(|part| part["type"] == "output_text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            let subtitle = parse_subtitle(
+                if text.trim().is_empty() {
+                    &active.draft
+                } else {
+                    &text
+                },
+                true,
+            );
+            let subtitle = captions.deduplicate(&job, subtitle, true);
+            if let Submitted::Committed(id) = &job.submitted {
+                protocol.cleanup.finished.push_back(id.clone());
+            }
+            if subtitle.chinese.trim().is_empty() {
+                queue.discard(job, 0);
+            } else {
+                queue.publish_gaps(emit)?;
+                captions.remember(&subtitle);
+                emit(caption_event(&job, subtitle, true, started))?;
+            }
+        }
+        ServerEvent::ItemDeleted { item_id } => protocol.cleanup.confirm(&item_id),
+        ServerEvent::RateLimits { rate_limits } => {
+            protocol.limits.update(rate_limits, Instant::now())
+        }
+        ServerEvent::Error { error }
+            if !protocol.cleanup.reply_to_error(&error, Instant::now()) =>
+        {
+            return Ok(Some((error.failure(), retry_hint(&error))));
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+impl Captions {
+    fn deduplicate(&self, job: &Job, mut subtitle: Subtitle, complete: bool) -> Subtitle {
+        if job.head.overlap != 0 && !subtitle.fields.iter().any(|field| field.correction) {
+            subtitle.english = trim_overlap(&self.previous_english, &subtitle.english);
+            if complete {
+                subtitle.chinese = crate::dialogue::trim_chinese_overlap(
+                    &self.previous_chinese,
+                    &subtitle.chinese,
+                );
+            }
+        }
+        subtitle
+    }
+
+    fn remember(&mut self, subtitle: &Subtitle) {
+        self.previous_chinese.clone_from(&subtitle.chinese);
+        self.previous_english.clone_from(&subtitle.english);
+        self.context.push_back(
+            format!("{} / {}", subtitle.chinese, subtitle.english)
+                .chars()
+                .take(240)
+                .collect(),
+        );
+        if self.context.len() > 6 {
+            self.context.pop_front();
         }
     }
 }
@@ -323,34 +865,39 @@ fn terminal(error: &Failure) -> bool {
     )
 }
 
-fn backoff(attempts: u32, error: &Failure) -> Duration {
-    let millis = 500 * 2u64.pow(attempts.saturating_sub(1).min(4));
-    Duration::from_millis(if matches!(error, Failure::RateLimit) {
-        millis.max(3_000)
-    } else {
-        millis
-    })
+fn retry_hint(error: &ApiError) -> Option<Duration> {
+    error
+        .retry_after_ms
+        .map(|value| safe_delay(value as f64 / 1000.0))
 }
 
-async fn idle_socket(connection: &mut Option<Connection>) -> Result<(), Failure> {
-    let current = connection.as_mut().ok_or(Failure::Network)?;
-    match receive(current.socket.next().await)? {
-        ServerEvent::Error { error } => Err(error.failure()),
-        _ => Ok(()),
+fn future_retry(
+    attempts: u32,
+    error: &Failure,
+    header: Option<Duration>,
+    rate_reset: Option<Instant>,
+) -> Instant {
+    let now = Instant::now();
+    let backoff = Duration::from_millis(500 * 2u64.pow(attempts.saturating_sub(1).min(4)));
+    let hinted = header.map(|time| safe_delay(time.as_secs_f64()));
+    if matches!(error, Failure::RateLimit) {
+        let reset_delay = rate_reset.map(|at| at.saturating_duration_since(now));
+        return now
+            + hinted
+                .into_iter()
+                .chain(reset_delay)
+                .max()
+                .unwrap_or(backoff.max(Duration::from_secs(3)));
     }
+    now + hinted.unwrap_or(backoff).max(backoff)
 }
 
-fn caption_event(
-    attempt: &Attempt,
-    subtitle: Subtitle,
-    final_text: bool,
-    started: Instant,
-) -> Event {
+fn caption_event(job: &Job, subtitle: Subtitle, final_text: bool, started: Instant) -> Event {
     Event::PilotCaption {
-        sequence: attempt.audio.sequence,
-        revision: attempt.revision,
-        start_sample: attempt.audio.start,
-        end_sample: attempt.audio.end,
+        sequence: job.head.sequence,
+        revision: job.revision,
+        start_sample: job.head.start,
+        end_sample: job.end.unwrap_or(job.head.start),
         text: subtitle.chinese,
         english: subtitle.english,
         fields: subtitle.fields,
@@ -359,118 +906,216 @@ fn caption_event(
     }
 }
 
-async fn translate(
-    mut connection: Connection,
-    attempt: &Attempt,
-    guidance: String,
-    history: String,
-    started: Instant,
-    updates: mpsc::Sender<(u64, u32, Event)>,
-) -> Translation {
-    let socket = &mut connection.socket;
-    let sequence = attempt.audio.sequence;
-    let revision = attempt.revision;
-    let publish = async |event| {
-        updates
-            .send((sequence, revision, event))
-            .await
-            .map_err(|_| Failure::WindowClosed)
-    };
-
-    for frame in attempt.audio.pcm.chunks(FRAME_SAMPLES * 2) {
-        upload(socket, frame).await?;
+fn emit_usage(usage: &Value, emit: &impl Fn(Event) -> Result<(), Failure>) -> Result<(), Failure> {
+    if usage.is_null() {
+        return Ok(());
     }
-    send(socket, &json!({"type":"input_audio_buffer.commit"})).await?;
-    let item_id = loop {
-        match receive(socket.next().await)? {
-            ServerEvent::Committed { item_id } => break item_id,
-            ServerEvent::Error { error } => return Err(error.failure()),
-            _ => {}
-        }
-    };
-
-    let instructions = format!(
-        "{PILOT_INSTRUCTIONS}\n{guidance}\nOverlap samples: {}.\nReference subtitles only:\n{history}",
-        attempt.audio.overlap
-    );
-    publish(Event::Requested {
-        sequence,
-        at_ms: millis(started),
-        vad_start_ms: Some(attempt.audio.start / 24),
-        vad_end_ms: Some(attempt.audio.end / 24),
+    let token_count = |path: &str| usage.pointer(path).and_then(Value::as_u64).unwrap_or(0);
+    emit(Event::Usage {
+        input: token_count("/input_tokens"),
+        output: token_count("/output_tokens"),
+        cached: token_count("/input_token_details/cached_tokens"),
+        audio_input: token_count("/input_token_details/audio_tokens"),
+        text_input: token_count("/input_token_details/text_tokens"),
+        cached_audio: token_count("/input_token_details/cached_tokens_details/audio_tokens"),
+        cached_text: token_count("/input_token_details/cached_tokens_details/text_tokens"),
+        audio_output: token_count("/output_token_details/audio_tokens"),
+        text_output: token_count("/output_token_details/text_tokens"),
     })
-    .await?;
-    send(socket, &json!({"type":"response.create", "response":{
-        "conversation":"none", "metadata":{"sequence":sequence.to_string()}, "output_modalities":["text"],
-        "input":[{"type":"item_reference","id":item_id}], "instructions":instructions
-    }})).await?;
-    let mut response_id = None;
-    let mut draft = String::new();
-    loop {
-        match receive(socket.next().await)? {
-            ServerEvent::ResponseCreated { response } => {
-                if response
-                    .metadata
-                    .as_ref()
-                    .and_then(|meta| meta.get("sequence"))
-                    .and_then(|value| value.parse::<u64>().ok())
-                    == Some(sequence)
-                {
-                    response_id = Some(response.id);
-                }
-            }
-            ServerEvent::Delta {
-                response_id: id,
-                delta,
-            } if response_id.as_ref() == Some(&id) => {
-                draft.push_str(&delta);
-                publish(caption_event(
-                    attempt,
-                    parse_subtitle(&draft, false),
-                    false,
-                    started,
-                ))
-                .await?;
-            }
-            ServerEvent::Done { response } if response_id.as_ref() == Some(&response.id) => {
-                if response.status.as_deref() != Some("completed") {
-                    return Err(Failure::Translation);
-                }
-                let complete: String = response
-                    .output
-                    .iter()
-                    .filter_map(|item| item["content"].as_array())
-                    .flatten()
-                    .filter(|part| part["type"] == "output_text")
-                    .filter_map(|part| part["text"].as_str())
-                    .collect();
-                let subtitle = parse_subtitle(
-                    if complete.is_empty() {
-                        &draft
-                    } else {
-                        &complete
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use futures_util::StreamExt;
+    use std::sync::Mutex;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::timeout;
+    use tokio_tungstenite::{WebSocketStream, accept_async, connect_async};
+
+    #[test]
+    fn replay_pacing_and_server_limits_do_not_allow_a_burst() {
+        let now = Instant::now();
+        let mut pacer = AudioPacer::default();
+        pacer.sent(now, 3_840, 2.5);
+        assert!(!pacer.ready(now + Duration::from_millis(31)));
+        assert!(pacer.ready(now + Duration::from_millis(32)));
+        pacer.sent(now, 3_840, 1.0);
+        assert!(!pacer.ready(now + Duration::from_millis(79)));
+        assert!(pacer.ready(now + Duration::from_millis(80)));
+
+        let mut limits = Limits::default();
+        limits.update(
+            vec![RateLimit {
+                name: "tokens".into(),
+                remaining: Some(0),
+                reset_seconds: Some(12.0),
+            }],
+            now,
+        );
+        let reset = limits.until(now).unwrap();
+        assert_eq!(reset.duration_since(now), Duration::from_secs(12));
+        let retry = future_retry(
+            1,
+            &Failure::RateLimit,
+            Some(Duration::from_secs(18)),
+            Some(reset),
+        );
+        assert!(retry >= now + Duration::from_secs(18));
+        limits.update(
+            vec![RateLimit {
+                name: "tokens".into(),
+                remaining: Some(42),
+                reset_seconds: Some(9.0),
+            }],
+            now,
+        );
+        assert!(limits.until(now).is_none());
+    }
+
+    #[test]
+    fn drops_only_unreplayable_audio_and_waits_for_ack_to_remove_history() {
+        let mut queue = PilotQueue::default();
+        for sequence in 1..=2 {
+            let start = (sequence - 1) * 10 * SAMPLE_RATE as u64;
+            queue.extend(vec![
+                SegmentUpdate::Audio {
+                    head: SegmentHead {
+                        sequence,
+                        start,
+                        overlap: 0,
                     },
-                    true,
-                );
-                connection.completed_items.push_back(item_id);
-                if connection.completed_items.len() > 2
-                    && let Some(old) = connection.completed_items.front()
-                {
-                    // Result is already complete; a cleanup failure must not replay the utterance.
-                    if send(
-                        socket,
-                        &json!({"type":"conversation.item.delete","item_id":old}),
-                    )
-                    .await
-                    .is_ok()
-                    {
-                        connection.completed_items.pop_front();
+                    pcm: vec![0; 3840],
+                },
+                SegmentUpdate::End {
+                    sequence,
+                    sample: start + 1920,
+                },
+            ]);
+        }
+        queue.jobs[1].submitted = Submitted::Committed("recent".into());
+        queue.replay_after_disconnect(16 * SAMPLE_RATE as u64);
+        assert_eq!(queue.gaps[0].sequence, 1);
+        assert_eq!(queue.jobs[0].head.sequence, 2);
+        assert_eq!(queue.jobs[0].revision, 2);
+        assert_eq!(queue.jobs[0].sent, 0);
+
+        let mut cleanup = HistoryCleanup {
+            finished: VecDeque::from_iter(["old".into(), "b".into(), "c".into()]),
+            pending: Some(PendingDelete {
+                id: "old".into(),
+                event_id: "delete-1".into(),
+                deadline: Instant::now(),
+            }),
+            ..HistoryCleanup::default()
+        };
+        cleanup.confirm("unrelated");
+        assert_eq!(cleanup.finished.len(), 3);
+        assert!(cleanup.pending.is_some());
+        cleanup.confirm("old");
+        assert_eq!(cleanup.finished.len(), 2);
+        assert!(cleanup.pending.is_none());
+    }
+
+    async fn done(socket: &mut WebSocketStream<TcpStream>, id: &str, text: &str) {
+        crate::realtime::send(socket, &json!({"type":"response.done","response":{
+            "id":id,"status":"completed","output":[{"content":[{"type":"output_text","text":text}]}],
+        }})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uploads_the_next_utterance_while_the_first_response_is_streaming() {
+        timeout(Duration::from_secs(10), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let end = CancellationToken::new();
+            let provider_end = end.clone();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(tcp).await.unwrap();
+                let mut commits = 0;
+                let mut responses = 0;
+                let mut first_responding = false;
+                let mut uploaded_while_responding = false;
+                let mut audio_before_commit = Vec::new();
+                while let Some(Ok(message)) = socket.next().await {
+                    if !message.is_text() {
+                        continue;
+                    }
+                    let wire: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    match wire["type"].as_str().unwrap() {
+                        "input_audio_buffer.append" => {
+                            let bytes = STANDARD.decode(wire["audio"].as_str().unwrap()).unwrap();
+                            assert!(bytes.len() <= FRAME_SAMPLES * 2);
+                            if commits == 0 {
+                                audio_before_commit.push(bytes.len());
+                            }
+                            if first_responding {
+                                uploaded_while_responding = true;
+                                first_responding = false;
+                                done(&mut socket, "r1", "第一句。").await;
+                            }
+                        }
+                        "input_audio_buffer.commit" => {
+                            commits += 1;
+                            crate::realtime::send(&mut socket, &json!({
+                                "type":"input_audio_buffer.committed","item_id":format!("item-{commits}"),
+                            })).await.unwrap();
+                        }
+                        "response.create" => {
+                            responses += 1;
+                            assert_eq!(wire["response"]["metadata"]["sequence"], responses.to_string());
+                            assert_eq!(wire["response"]["input"][0]["id"], format!("item-{responses}"));
+                            let id = format!("r{responses}");
+                            crate::realtime::send(&mut socket, &json!({
+                                "type":"response.created","response":{
+                                    "id":id,"metadata":{"sequence":responses.to_string()}
+                                },
+                            })).await.unwrap();
+                            if responses == 1 {
+                                first_responding = true;
+                                crate::realtime::send(&mut socket, &json!({
+                                    "type":"response.output_text.delta","response_id":id,"delta":"第一",
+                                })).await.unwrap();
+                            } else {
+                                done(&mut socket, &id, "第二句。").await;
+                                assert!(uploaded_while_responding);
+                                assert!(audio_before_commit.len() > 4);
+                                provider_end.cancel();
+                            }
+                        }
+                        other => panic!("unexpected request {other}"),
                     }
                 }
-                return Ok((connection, subtitle, response.usage));
-            }
-            ServerEvent::Error { error } => return Err(error.failure()),
-            _ => {}
-        }
+            });
+            let (socket, _) = connect_async(format!("ws://{address}")).await.unwrap();
+            let (tx, mut rx) = mpsc::channel(25);
+            let stop = CancellationToken::new();
+            let captures = stop.clone();
+            let capture = tokio::spawn(async move {
+                let mut sample = 0;
+                for (level, count) in [(1000i16, 9), (0, 4), (1200, 9), (0, 4)] {
+                    for _ in 0..count {
+                        let pcm = std::iter::repeat_n(level, FRAME_SAMPLES).flat_map(i16::to_le_bytes).collect();
+                        tx.send(AudioFrame { first_sample: sample, pcm, level: 0.1 }).await.unwrap();
+                        sample += FRAME_SAMPLES as u64;
+                    }
+                }
+                captures.cancelled().await;
+            });
+            let events = Mutex::new(Vec::new());
+            stream_pilot(socket, ConnectionSettings {
+                model: "simulated".into(), credential: String::new(), gateway: None,
+            }, "simulated".into(), Arc::new(RwLock::new(PilotSettings::default())), &mut rx, &stop, &end,
+                Instant::now(), &|event| { events.lock().unwrap().push(event); Ok(()) }).await.unwrap();
+            capture.await.unwrap();
+            peer.await.unwrap();
+            let text: Vec<_> = events.into_inner().unwrap().into_iter().filter_map(|event| match event {
+                Event::PilotCaption { text, final_text, .. } => Some((text, final_text)),
+                _ => None,
+            }).collect();
+            assert_eq!(text, [("第一".into(), false), ("第一句。".into(), true), ("第二句。".into(), true)]);
+        }).await.unwrap();
     }
 }

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{MissedTickBehavior, timeout};
 use tokio_tungstenite::tungstenite::{
@@ -38,6 +38,10 @@ pub(crate) enum ServerEvent {
     SpeechStopped { item_id: String, audio_end_ms: u64 },
     #[serde(rename = "input_audio_buffer.committed")]
     Committed { item_id: String },
+    #[serde(rename = "conversation.item.deleted")]
+    ItemDeleted { item_id: String },
+    #[serde(rename = "rate_limits.updated")]
+    RateLimits { rate_limits: Vec<RateLimit> },
     #[serde(rename = "response.created")]
     ResponseCreated { response: Response },
     #[serde(rename = "response.output_text.delta")]
@@ -61,11 +65,26 @@ pub(crate) struct Response {
     pub output: Vec<Value>,
     #[serde(default)]
     pub usage: Value,
+    #[serde(default)]
+    pub status_details: Value,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RateLimit {
+    pub name: String,
+    #[serde(default)]
+    pub remaining: Option<i64>,
+    #[serde(default)]
+    pub reset_seconds: Option<f64>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct ApiError {
-    code: Option<String>,
+    pub code: Option<String>,
+    #[serde(default)]
+    pub event_id: Option<String>,
+    #[serde(default)]
+    pub retry_after_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -201,7 +220,10 @@ impl Captions {
                 }
             }
             ServerEvent::Error { error } => return Err(error.failure()),
-            ServerEvent::SessionUpdated { .. } | ServerEvent::Other => {}
+            ServerEvent::SessionUpdated { .. }
+            | ServerEvent::ItemDeleted { .. }
+            | ServerEvent::RateLimits { .. }
+            | ServerEvent::Other => {}
         }
         Ok(())
     }
@@ -258,15 +280,48 @@ impl ApiError {
     }
 }
 
-fn connect_failure(error: SocketError) -> Failure {
-    if let SocketError::Http(response) = error {
-        match response.status().as_u16() {
-            401 | 403 | 404 => return Failure::Authorization,
-            429 => return Failure::RateLimit,
-            _ => {}
+#[derive(Debug)]
+pub(crate) struct ConnectError {
+    pub failure: Failure,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<Failure> for ConnectError {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            retry_after: None,
         }
     }
-    Failure::Network
+}
+
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let when = httpdate::parse_http_date(value).ok()?;
+    Some(when.duration_since(now).unwrap_or_default())
+}
+
+fn connect_failure(error: SocketError) -> ConnectError {
+    if let SocketError::Http(response) = error {
+        let failure = match response.status().as_u16() {
+            401 | 403 | 404 => Failure::Authorization,
+            429 => Failure::RateLimit,
+            _ => Failure::Network,
+        };
+        let hint = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| retry_after(value, SystemTime::now()));
+        return ConnectError {
+            failure,
+            retry_after: hint,
+        };
+    }
+    Failure::Network.into()
 }
 
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -286,10 +341,10 @@ pub enum TranslationMode {
 pub(crate) async fn connect(
     settings: &ConnectionSettings,
     local: bool,
-) -> Result<(Socket, String), Failure> {
+) -> Result<(Socket, String), ConnectError> {
     let url = match &settings.gateway {
         Some(url) if url.starts_with("wss://") => url.clone(),
-        Some(_) => return Err(Failure::Configuration),
+        Some(_) => return Err(Failure::Configuration.into()),
         None => format!("wss://api.openai.com/v1/realtime?model={}", settings.model),
     };
     let mut request = url
@@ -305,7 +360,7 @@ pub(crate) async fn connect(
         Ok((socket, connected_model))
     })
     .await
-    .map_err(|_| Failure::Network)?
+    .map_err(|_| ConnectError::from(Failure::Network))?
 }
 
 pub async fn run_translation(
@@ -317,7 +372,29 @@ pub async fn run_translation(
     emit: impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let start = Instant::now();
-    let opening = connect(&connection, matches!(mode, TranslationMode::Pilot(_)));
+    let opening = async {
+        let local = matches!(mode, TranslationMode::Pilot(_));
+        let mut attempts = 0;
+        loop {
+            match connect(&connection, local).await {
+                Ok(connected) => return Ok(connected),
+                Err(error)
+                    if local && matches!(error.failure, Failure::RateLimit) && attempts < 3 =>
+                {
+                    attempts += 1;
+                    let delay = error
+                        .retry_after
+                        .unwrap_or(Duration::from_secs(3 * attempts));
+                    emit(Event::Recovery {
+                        queued_ms: 0,
+                        switching: false,
+                    })?;
+                    tokio::time::sleep(delay.min(Duration::from_secs(u32::MAX.into()))).await;
+                }
+                Err(error) => return Err(error.failure),
+            }
+        }
+    };
     let (mut socket, connected_model) = tokio::select! {
         _ = end.cancelled() => return Ok(()),
         _ = abort.cancelled() => return Ok(()),
@@ -343,7 +420,7 @@ pub async fn run_translation(
             }
         }
         emit(Event::Ready {
-            model: connected_model,
+            model: connected_model.clone(),
             at_ms: millis(start),
         })?;
         match mode {
@@ -354,6 +431,7 @@ pub async fn run_translation(
                 crate::pilot::stream_pilot(
                     socket,
                     connection,
+                    connected_model,
                     settings,
                     &mut frames,
                     &stop,
@@ -401,7 +479,7 @@ pub async fn run_translation(
 async fn configure<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     local: bool,
-) -> Result<String, Failure> {
+) -> Result<String, ConnectError> {
     let vad = if local {
         Value::Null
     } else {
@@ -442,18 +520,21 @@ async fn configure<S: AsyncRead + AsyncWrite + Unpin>(
                             || vad["create_response"] != false
                             || vad["interrupt_response"] != false))
                 {
-                    return Err(Failure::Configuration);
+                    return Err(Failure::Configuration.into());
                 }
                 return session["model"]
                     .as_str()
                     .map(str::to_owned)
-                    .ok_or(Failure::Configuration);
+                    .ok_or_else(|| Failure::Configuration.into());
             }
             ServerEvent::Error { error } => {
                 let failure = error.failure();
-                return Err(match failure {
-                    Failure::Translation => Failure::Configuration,
-                    other => other,
+                return Err(ConnectError {
+                    failure: match failure {
+                        Failure::Translation => Failure::Configuration,
+                        other => other,
+                    },
+                    retry_after: error.retry_after_ms.map(Duration::from_millis),
                 });
             }
             _ => {}

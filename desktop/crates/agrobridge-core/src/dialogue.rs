@@ -215,15 +215,105 @@ pub(crate) fn trim_overlap(prior: &str, next: &str) -> String {
     for count in (2..=prior.len().min(next_words.len().saturating_sub(1)).min(5)).rev() {
         let first = &next_words[..count];
         let repeated = &prior[prior.len() - count..];
-        if first
+        if first.iter().all(|word| {
+            word.chars().all(char::is_alphabetic) && !english_number_or_correction(word)
+        }) && first
             .iter()
-            .all(|word| word.chars().all(char::is_alphabetic))
-            && first
-                .iter()
-                .zip(repeated)
-                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            .zip(repeated)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
         {
             return next_words[count..].join(" ");
+        }
+    }
+    next.to_owned()
+}
+
+fn english_number_or_correction(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "zero"
+            | "one"
+            | "two"
+            | "three"
+            | "four"
+            | "five"
+            | "six"
+            | "seven"
+            | "eight"
+            | "nine"
+            | "ten"
+            | "eleven"
+            | "twelve"
+            | "thirteen"
+            | "fourteen"
+            | "fifteen"
+            | "sixteen"
+            | "seventeen"
+            | "eighteen"
+            | "nineteen"
+            | "twenty"
+            | "thirty"
+            | "forty"
+            | "fifty"
+            | "sixty"
+            | "seventy"
+            | "eighty"
+            | "ninety"
+            | "hundred"
+            | "thousand"
+            | "million"
+            | "billion"
+            | "lakh"
+            | "lakhs"
+            | "crore"
+            | "crores"
+            | "half"
+            | "quarter"
+            | "sorry"
+            | "actually"
+            | "correction"
+            | "not"
+            | "no"
+    )
+}
+
+pub(crate) fn trim_chinese_overlap(prior: &str, next: &str) -> String {
+    let boundary = |c: char| c.is_whitespace() || "，。；、！？,.!?;".contains(c);
+    let prior = prior.trim_end_matches(boundary);
+    let next = next.trim_start_matches(boundary);
+    let guarded = [
+        "抱歉",
+        "更正",
+        "我说错",
+        "不是",
+        "改为",
+        "假如",
+        "如果",
+        "能否",
+        "请问",
+    ];
+    let guarded_prefix = next.chars().take(14).collect::<String>();
+    if guarded.iter().any(|phrase| guarded_prefix.contains(phrase)) {
+        return next.to_owned();
+    }
+    let lengths: Vec<_> = next
+        .char_indices()
+        .skip(4)
+        .take(5)
+        .map(|(offset, _)| offset)
+        .collect();
+    for bytes in lengths.into_iter().rev() {
+        let prefix = &next[..bytes];
+        if prior.ends_with(prefix)
+            && prefix.chars().all(|c| {
+                ('\u{3400}'..='\u{9fff}').contains(&c)
+                    && !"零〇一二三四五六七八九十百千万亿两半壹贰叁肆伍陆柒捌玖拾佰仟".contains(c)
+            })
+        {
+            let rest = next[bytes..].trim_start_matches(boundary);
+            if !rest.is_empty() {
+                return rest.to_owned();
+            }
         }
     }
     next.to_owned()
@@ -270,6 +360,22 @@ mod tests {
         assert_eq!(
             trim_overlap("We need 15 tonnes", "15 tonnes Sorry, make that 50 tonnes"),
             "15 tonnes Sorry, make that 50 tonnes"
+        );
+    }
+
+    #[test]
+    fn repeated_overlap_is_trimmed_without_dropping_numbers_or_corrections() {
+        assert_eq!(
+            trim_chinese_overlap("请确认目的港。", "确认目的港，发货时间也请告知。"),
+            "发货时间也请告知。"
+        );
+        assert_eq!(
+            trim_chinese_overlap("需要十五吨。", "需要十五吨，更正为五十吨。"),
+            "需要十五吨，更正为五十吨。"
+        );
+        assert_eq!(
+            trim_overlap("We need fifteen tonnes", "fifteen tonnes in total"),
+            "fifteen tonnes in total"
         );
     }
 }

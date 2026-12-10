@@ -63,7 +63,8 @@ export function teamDatabase(path) {
 
 function reply(socket, status) {
   const reason = { 401: "Unauthorized", 404: "Not Found", 429: "Too Many Requests", 503: "Service Unavailable" }[status];
-  socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const retry = status === 429 ? "Retry-After: 2\r\n" : "";
+  socket.end(`HTTP/1.1 ${status} ${reason}\r\n${retry}Connection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
 function sendText(socket, message) {
@@ -141,6 +142,20 @@ export function attachGateway(http, accounts, connectUpstream) {
         for (const message of initial) sendText(upstream, message);
         initial.length = 0;
       });
+      upstream.on("unexpected-response", (request, response) => {
+        if (response.statusCode === 429) {
+          const hint = String(response.headers["retry-after"] ?? "").trim();
+          const millis = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+          const error = { code: "rate_limit_exceeded", message: "Voice service rate limit" };
+          if (Number.isSafeInteger(millis) && millis >= 0) error.retry_after_ms = millis;
+          sendText(downstream, JSON.stringify({ type: "error", error }));
+          downstream.close(1013, "Voice service rate limit");
+        } else {
+          downstream.close(1011, "Voice service unavailable");
+        }
+        response.resume();
+        request.destroy();
+      });
       upstream.on("error", () => downstream.close(1011, "Voice service unavailable"));
       upstream.once("close", () => downstream.close(1011, "Voice service ended"));
       upstream.on("message", (message, binary) => {
@@ -192,6 +207,7 @@ export function attachGateway(http, accounts, connectUpstream) {
           case "conversation.item.delete":
             if (typeof event.item_id !== "string" || event.item_id.length > 120) return terminate("invalid_event");
             outgoing = { type: event.type, item_id: event.item_id };
+            if (typeof event.event_id === "string" && event.event_id.length <= 120) outgoing.event_id = event.event_id;
             break;
           case "response.create": {
             const response = event.response;

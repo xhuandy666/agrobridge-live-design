@@ -2,6 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Accent, Call, Field } from "./inquiry";
 
+export type CallSignal = "none" | "incoming" | "connected";
 export type Device = { id: string; name: string; isDefault: boolean };
 export type Settings = { supported: boolean; hasKey: boolean; model: string; team: boolean; detectSource: boolean };
 export type StartOptions = { deviceId: string; cloudVad: boolean; accent: Accent; customer: string };
@@ -17,8 +18,11 @@ export type TranslationEvent =
   | { type: "recovery"; queuedMs: number; switching: boolean }
   | { type: "restored"; model: string }
   | { type: "sourceStatus"; recovering: boolean }
-  | { type: "usage"; input: number; output: number; cached: number; audioInput: number }
-  | { type: "vocabulary"; version: string; entries: number; characters: number }
+  | { type: "usage"; input: number; output: number; cached: number; audioInput: number;
+      textInput: number; cachedAudio: number; cachedText: number; audioOutput: number; textOutput: number }
+  | { type: "queue"; pending: number; bufferedMs: number }
+  | { type: "transportRtt"; millis: number }
+  | { type: "vocabulary"; version: string; entries: number; characters: number; tokens: number }
   | { type: "error"; message: string; code: string }
   | { type: "stopping" | "stopped" | "paused" };
 
@@ -44,7 +48,7 @@ export const desktop = {
   devices: () => demo
     ? Promise.resolve([{ id: "whatsapp", name: "WhatsApp 模拟音源", isDefault: true }])
     : invoke<Device[]>("playback_devices"),
-  activeSource: () => demo ? Promise.resolve(false) : invoke<boolean>("active_source"),
+  activeSource: () => demo ? Promise.resolve<CallSignal>("none") : invoke<CallSignal>("active_source"),
   saveKey: async (apiKey: string) => {
     if (demo) mockSettings.hasKey = true;
     else await invoke("save_key", { apiKey });

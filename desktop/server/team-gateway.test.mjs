@@ -60,3 +60,37 @@ test("authenticates the member, forwards PCM and refuses over-budget frames", { 
     accounts.db.close();
   }
 });
+
+test("forwards an upstream 429 retry hint as a Realtime error", { timeout: 5000 }, async () => {
+  const accounts = teamDatabase(":memory:");
+  const token = "agb_" + "R".repeat(43);
+  const hash = createHash("sha256").update(token).digest("hex");
+  accounts.db.prepare("INSERT INTO teams VALUES(?,?)").run("trial", 100);
+  accounts.db.prepare("INSERT INTO members(team,name,token_hash,daily_samples) VALUES(?,?,?,?)")
+    .run("trial", "staff", hash, 100);
+
+  const provider = createServer();
+  provider.on("upgrade", (_request, socket) => {
+    socket.end("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 11\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const http = createServer();
+  const gateway = attachGateway(http, accounts,
+    () => new WebSocket(`ws://127.0.0.1:${provider.address().port}`));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  try {
+    const url = `ws://127.0.0.1:${http.address().port}/realtime`;
+    const client = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
+    const incoming = once(client, "message");
+    const [message] = await incoming;
+    const { error } = JSON.parse(message);
+    assert.equal(error.code, "rate_limit_exceeded");
+    assert.equal(error.retry_after_ms, 11000);
+  } finally {
+    for (const client of gateway.clients) client.terminate();
+    gateway.close(); http.close(); provider.close();
+    accounts.db.close();
+  }
+});

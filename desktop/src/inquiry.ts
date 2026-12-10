@@ -69,15 +69,25 @@ export function assembleInquiry(lines: Line[], checked: Set<string>): Entry[] {
       const fields = byProduct.get(key) ?? [];
       let status: Entry["status"] = field.uncertain || !product || field.question || field.conditional ? "待确认" : "已提及";
       const factual = !field.uncertain && !field.question && !field.conditional;
-      const equivalent = fields.find((entry) => entry.field.value.toLowerCase() === field.value.toLowerCase()
-        && entry.field.unit.toLowerCase() === field.unit.toLowerCase());
+      const equivalent = fields.some((entry) => {
+        const prior = entry.field;
+        return prior.value.toLowerCase() === field.value.toLowerCase()
+          && prior.unit.toLowerCase() === field.unit.toLowerCase()
+          && prior.uncertain === field.uncertain && prior.question === field.question
+          && prior.conditional === field.conditional
+          && (!field.question && !field.conditional || prior.evidence === field.evidence);
+      });
       if (field.correction && product && factual && ["quantity", "price", "concentration", "formulation"].includes(field.kind)) {
-        fields.splice(0, fields.length);
-      } else if (equivalent && !equivalent.field.question && !equivalent.field.conditional) {
+        const qualifiers = fields.filter(({ field: prior }) => prior.question || prior.conditional);
+        fields.splice(0, fields.length, ...qualifiers);
+      } else if (equivalent) {
         continue;
-      } else if (fields.length && ["quantity", "price", "concentration", "formulation"].includes(field.kind) && factual) {
+      } else if (fields.some(({ field: prior }) => !prior.question && !prior.conditional)
+          && ["quantity", "price", "concentration", "formulation"].includes(field.kind) && factual) {
         status = "待确认";
-        for (const entry of fields) entry.status = "待确认";
+        for (const entry of fields) {
+          if (!entry.field.question && !entry.field.conditional) entry.status = "待确认";
+        }
       }
       fields.push({ sequence: line.sequence, field, status });
       byProduct.set(key, fields);

@@ -71,7 +71,8 @@ pub fn settings(
     } else {
         stored(store.as_ref(), customer)?
     };
-    let mut version = vec!["seed-1".to_owned()];
+    agrobridge_core::prepare_vocabulary();
+    let mut version = vec![agrobridge_core::BUILTIN_VERSION.to_owned()];
     let mut names = HashSet::new();
     let mut terms = Vec::new();
     for list in [specific, company].into_iter().flatten() {

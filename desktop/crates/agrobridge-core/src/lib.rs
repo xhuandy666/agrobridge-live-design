@@ -1,18 +1,41 @@
+#[cfg(windows)]
+mod call_reminder;
 mod capture;
 mod dialogue;
 mod pilot;
+mod pilot_link;
 mod realtime;
 mod segment;
 mod vocabulary;
 #[cfg(windows)]
 mod whatsapp;
 
-pub use capture::{list_playback_devices, whatsapp_active, whatsapp_bounds};
+pub use capture::{list_playback_devices, whatsapp_bounds};
 pub use dialogue::{Accent, FieldKind, InquiryField};
 pub use realtime::{ConnectionSettings, TranslationMode, run_translation};
-pub use vocabulary::{PilotSettings, Term};
+pub use vocabulary::{BUILTIN_VERSION, PilotSettings, Term, prepare_vocabulary};
 
 use serde::Serialize;
+
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CallSignal {
+    #[default]
+    None,
+    Incoming,
+    Connected,
+}
+
+pub fn whatsapp_call_signal() -> CallSignal {
+    #[cfg(windows)]
+    {
+        call_reminder::call_signal()
+    }
+    #[cfg(not(windows))]
+    {
+        CallSignal::None
+    }
+}
 
 pub const DEFAULT_MODEL: &str = "gpt-realtime-2.1-mini";
 
@@ -115,16 +138,29 @@ pub enum Event {
     SourceStatus {
         recovering: bool,
     },
+    Queue {
+        pending: usize,
+        buffered_ms: u64,
+    },
+    TransportRtt {
+        millis: u64,
+    },
     Usage {
         input: u64,
         output: u64,
         cached: u64,
         audio_input: u64,
+        text_input: u64,
+        cached_audio: u64,
+        cached_text: u64,
+        audio_output: u64,
+        text_output: u64,
     },
     Vocabulary {
         version: String,
         entries: usize,
         characters: usize,
+        tokens: usize,
     },
     Stopped,
     Paused,

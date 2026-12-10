@@ -103,10 +103,10 @@ async fn playback_devices() -> Result<Vec<PlaybackDevice>, String> {
 }
 
 #[tauri::command]
-async fn active_source() -> bool {
-    tauri::async_runtime::spawn_blocking(agrobridge_core::whatsapp_active)
+async fn active_source() -> agrobridge_core::CallSignal {
+    tauri::async_runtime::spawn_blocking(agrobridge_core::whatsapp_call_signal)
         .await
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 #[tauri::command]
