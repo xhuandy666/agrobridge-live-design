@@ -9,8 +9,17 @@ const FRAME_LIMIT = 64 * 1024;
 const AUDIO_LIMIT = 24_000 * 2;
 const AUDIO_PER_MINUTE = 24_000 * 60;
 const MAX_WIRE_QUEUE = 512 * 1024;
+const SOURCE_MODEL = "gpt-transcribe";
+const MAX_INQUIRY_REPLY = 48 * 1024;
+const INQUIRY_TTL = 15_000;
+const requestTemplate = JSON.parse(readFileSync(new URL("../shared/inquiry-extraction.json", import.meta.url), "utf8"));
 const DAY = () => new Date().toISOString().slice(0, 10);
 const digest = (token) => createHash("sha256").update(token).digest("hex");
+const memberKey = (member) => JSON.stringify([member.team, member.name]);
+const memberFor = (accounts, request) => {
+  const match = /^Bearer (agb_[A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "");
+  return match && accounts.auth(match[1]);
+};
 
 export function teamDatabase(path) {
   const db = new DatabaseSync(path);
@@ -84,16 +93,65 @@ function pcmSamples(audio) {
   return bytes > 0 && bytes <= AUDIO_LIMIT && bytes % 2 === 0 ? bytes / 2 : 0;
 }
 
-export function attachGateway(http, accounts, connectUpstream) {
+export function attachGateway(http, accounts, connectUpstream, extractInquiry) {
   const server = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: FRAME_LIMIT });
   const socketsByMember = new Map();
+  const evidenceBySocket = new WeakMap();
+  const extractionByMember = new Map();
+  http.on("request", async (request, response) => {
+    if (request.method !== "POST" || request.url !== "/inquiry" || !extractInquiry) return response.writeHead(404).end();
+    let member;
+    try { member = memberFor(accounts, request); } catch { return response.writeHead(503).end(); }
+    if (!member) return response.writeHead(401).end();
+    const account = memberKey(member);
+    if (!socketsByMember.has(account)) return response.writeHead(403).end();
+    const length = Number(request.headers["content-length"]);
+    if (!Number.isInteger(length) || length < 1 || length > 256) return response.writeHead(400).end();
+    request.setTimeout(5_000, () => request.destroy());
+    let itemId;
+    try {
+      const parts = [];
+      for await (const chunk of request) parts.push(chunk);
+      ({ itemId } = JSON.parse(Buffer.concat(parts).toString("utf8")));
+    } catch { return response.writeHead(400).end(); }
+    if (typeof itemId !== "string" || !/^[\w-]{1,120}$/.test(itemId)) return response.writeHead(400).end();
+    // The request can only spend on a recent transcript already attributed
+    // to this member's live, audio-metered WebSocket session.
+    const concurrent = extractionByMember.get(account) ?? 0;
+    if (concurrent >= 3) return response.writeHead(429).end();
+    let transcript;
+    for (const socket of socketsByMember.get(account) ?? []) {
+      const evidence = evidenceBySocket.get(socket);
+      const source = evidence?.get(itemId);
+      if (source) {
+        evidence.delete(itemId);
+        if (source.expires > Date.now()) transcript = source.text;
+        break;
+      }
+    }
+    if (!transcript) return response.writeHead(404).end();
+    extractionByMember.set(account, concurrent + 1);
+    const stop = new AbortController();
+    response.once("close", () => stop.abort());
+    try {
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(6500)]);
+      const wire = await extractInquiry(transcript, signal);
+      if (typeof wire !== "string" || Buffer.byteLength(wire) > MAX_INQUIRY_REPLY) return response.writeHead(502).end();
+      return response.writeHead(200, { "Content-Type": "application/json" }).end(wire);
+    } catch {
+      if (!response.destroyed) response.writeHead(502).end();
+    } finally {
+      const left = extractionByMember.get(account) - 1;
+      if (left) extractionByMember.set(account, left);
+      else extractionByMember.delete(account);
+    }
+  });
   http.on("upgrade", (request, socket, head) => {
     if (request.url !== "/realtime") return reply(socket, 404);
-    const match = /^Bearer (agb_[A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "");
     let member;
-    try { member = match && accounts.auth(match[1]); } catch { return reply(socket, 503); }
+    try { member = memberFor(accounts, request); } catch { return reply(socket, 503); }
     if (!member) return reply(socket, 401);
-    const account = JSON.stringify([member.team, member.name]);
+    const account = memberKey(member);
     const sessions = socketsByMember.get(account) ?? new Set();
     if (sessions.size >= 2) return reply(socket, 429);
     server.handleUpgrade(request, socket, head, (downstream) => {
@@ -110,6 +168,10 @@ export function attachGateway(http, accounts, connectUpstream) {
       }
       const initial = [];
       const readyItems = new Set();
+      const sourceItems = new Set();
+      const evidence = new Map();
+      evidenceBySocket.set(downstream, evidence);
+      let sourceEnabled = false;
       let configured = false;
       let responseActive = false;
       let opened = false;
@@ -166,6 +228,19 @@ export function attachGateway(http, accounts, connectUpstream) {
         if (event.type === "input_audio_buffer.committed") {
           readyItems.add(event.item_id);
           if (readyItems.size > 64) readyItems.delete(readyItems.values().next().value);
+          if (sourceEnabled) {
+            sourceItems.add(event.item_id);
+            if (sourceItems.size > 64) sourceItems.delete(sourceItems.values().next().value);
+          }
+        }
+        if (event.type === "conversation.item.input_audio_transcription.completed" && sourceItems.delete(event.item_id)
+            && typeof event.transcript === "string" && event.transcript.trim() && Buffer.byteLength(event.transcript) <= 4096) {
+          const expires = Date.now() + INQUIRY_TTL;
+          evidence.set(event.item_id, { text: event.transcript, expires });
+          if (evidence.size > 32) evidence.delete(evidence.keys().next().value);
+        }
+        if (event.type === "conversation.item.input_audio_transcription.failed") {
+          sourceItems.delete(event.item_id);
         }
         if (event.type === "response.done") responseActive = false;
         sendText(downstream, wire);
@@ -189,6 +264,11 @@ export function attachGateway(http, accounts, connectUpstream) {
             outgoing = { type: event.type, session: { type: "realtime", output_modalities: ["text"],
               instructions: String(session.instructions ?? "").slice(0, 8000),
               audio: { input: { format: input.format, turn_detection: input.turn_detection } } } };
+            if (extractInquiry && input.turn_detection === null && input.transcription?.model === SOURCE_MODEL) {
+              sourceEnabled = true;
+              outgoing.session.audio.input.transcription = { model: SOURCE_MODEL };
+              outgoing.session.include = ["item.input_audio_transcription.logprobs"];
+            }
             break;
           }
           case "input_audio_buffer.append": {
@@ -286,11 +366,26 @@ function start() {
   }
   const server = createServer({
     cert: readFileSync(AGROBRIDGE_TEAM_CERT), key: readFileSync(AGROBRIDGE_TEAM_KEY), minVersion: "TLSv1.2",
-  }, (_request, response) => response.writeHead(404).end());
+  });
   attachGateway(server, accounts, () => new WebSocket(
     `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
     { headers: { Authorization: `Bearer ${OPENAI_API_KEY}` }, perMessageDeflate: false, handshakeTimeout: 10_000 },
-  ));
+  ), async (input, signal) => {
+    const response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST", signal, redirect: "error",
+      headers: { Authorization: `Bearer ${OPENAI_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...requestTemplate, input }),
+    });
+    if (!response.ok) throw new Error("Inquiry service unavailable");
+    const parts = [];
+    let length = 0;
+    for await (const chunk of response.body) {
+      length += chunk.byteLength;
+      if (length > MAX_INQUIRY_REPLY) throw new Error("Inquiry response limit");
+      parts.push(chunk);
+    }
+    return Buffer.concat(parts).toString("utf8");
+  });
   server.listen(Number(process.env.AGROBRIDGE_TEAM_PORT ?? 8443), process.env.AGROBRIDGE_TEAM_HOST ?? "127.0.0.1");
 }
 

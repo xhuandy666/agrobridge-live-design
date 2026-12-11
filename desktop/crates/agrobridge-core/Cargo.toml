@@ -4,10 +4,20 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+replay = []
+
+[[bin]]
+name = "agrobridge-replay"
+path = "src/bin/replay.rs"
+required-features = ["replay"]
+
 [dependencies]
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 httpdate = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde.workspace = true
 serde_json = "1"
 thiserror = "2"

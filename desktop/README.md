@@ -25,7 +25,7 @@ npm run tauri build -- --config src-tauri/tauri.windows-offline.conf.json --bund
 2. 接通 WhatsApp Desktop 语音电话，在字幕助手选择音源后点击「开始翻译」。P0 对照组选「系统声音」和「云端 · 中文字幕」，播放设备只播放客户语音。P1 组选「WhatsApp 进程」和「本地 · 双语询盘」。显示「已就绪」后，请对方讲话。
 3. 验证字幕随增量更新，定稿后保留最近两句。最后一句定稿后点击「结束翻译」。遇到设备或网络故障，可刷新播放设备后重新开始。
 
-默认模型为 `gpt-realtime-2.1-mini`。如需在同一组测试中比较可用模型，在启动进程前设置 `AGROBRIDGE_REALTIME_MODEL`。当次连接的实际模型 ID 可从「复制诊断」取得。诊断在当前窗口内存中保留匿名会话 ID、设备名称、事件时点和音频发送时长。P1 还记录待译队列、WebSocket 往返时间以及服务端返回的文本、音频和缓存 token，含整通用量汇总。通过团队网关时，RTT 测到网关。音频与字幕文本不写入诊断。[模型说明](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)
+默认模型为 `gpt-realtime-2.1-mini`。如需在同一组测试中比较可用模型，在启动进程前设置 `AGROBRIDGE_REALTIME_MODEL`。当次连接的实际模型 ID 可从「复制诊断」取得。诊断在当前窗口内存中保留匿名会话 ID、设备名称、事件时点和音频发送时长。P1 还记录待译队列、WebSocket 往返时间以及 Realtime 返回的文本、音频和缓存 token，含整通 Realtime 用量汇总。通过团队网关时，RTT 测到网关。音频与字幕文本不写入诊断。[模型说明](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)
 
 ## macOS 与询盘工作台
 
@@ -36,6 +36,7 @@ macOS 版本选定 WhatsApp 应用声音，依赖 ScreenCaptureKit。首轮试�
 - 「暂停」停止采音、丢弃未译音频，并关掉当前连接。「继续翻译」开启新连接，已定稿字幕留在同一通电话里。系统托盘也可暂停或关闭点击穿透。
 - 企业词表和客户词表在设置中分别预览与替换。表头需要 `product_zh` 和 `product_en`，可选 `aliases`、`formulations`、`default_packing`、`region`。内置 839 条有来源的农化名称参考词及常见易混词提示。按导入词表、地区和近段上下文选词，单段参考提示限制为 480 个本地估算 token 和 2,400 个字符。参考词仍待业务审校。[参考词条来源](crates/agrobridge-core/data/README.md)
 - 询盘工作台可搜索与复制本通字幕、核对字段并回到来源。结束后可按需保存纪要，或导出 Excel 台账。已保存的纪要保存在应用数据目录的 SQLite 文件中，内容使用系统凭据库中的密钥加密。草稿复制后由业务员自行发送。
+- 当前源码的「本地 · 双语询盘」模式由 Realtime 持续生成中文字幕，由独立的 `gpt-transcribe` 转写补齐英文核对。询盘字段由 `gpt-5.4-nano` 在单独队列中提取，证据可回到对应片段。数量、单位或语义有疑问时，草稿会请求确认。定稿后检测到数量、型号或否定信号不一致的字幕会带核对提示。英文转写及询盘提取会产生额外 API 用量，项目密钥需要对应的模型及接口权限。
 - Windows 进程模式的「通话提醒」默认关闭。开启后通过 Windows UI Automation 检查已核验的 WhatsApp 窗口，根据可见的中英文接听、拒接和挂断按钮提示来电或通话中。开始翻译仍由业务员点击，提醒覆盖率和误触发率留到实机验收。
 - 本地分句模式每 20 ms 检查一次电平，确认有声后按约 80 ms 边采边发。在自然停顿或 7/12 秒边界提交，上一句出字期间可继续录入下一句。保留最近 15 秒可重放音频，默认最多按实时的 2.5 倍速追帧，可通过 `AGROBRIDGE_REPLAY_SPEED` 设置 1–4 倍。限流提示会参与重连和响应调度。连接满 45 分钟后准备备用连接，在分句边界换线。
 
@@ -52,16 +53,34 @@ node server/team-gateway.mjs serve
 
 以上示例给团队每天 180 分钟、成员每天 60 分钟的音频上传配额，按 UTC 日期累计。发行命令仅在创建或轮换时返回令牌。桌面端设置 `AGROBRIDGE_TEAM_WS=wss://<团队网关域名>/realtime`，重启后在凭据面板输入成员令牌。管理员用 `node server/team-gateway.mjs usage pilot` 查用量，用 `node server/team-gateway.mjs revoke pilot member-1` 撤销令牌。服务端配额库保存成员标识、令牌摘要和计费采样数。两个并发连接用于长通话换线。
 
+部署当前源码时，同时更新网关并转发同一域名下的 HTTPS `POST /inquiry`。该接口只接受活跃成员会话中已完成转写的片段 ID，每个片段可提取一次。已更新的桌面端连接旧网关时，中文字幕仍能显示，缺失的英文转写会标记为待回看。
+
 ## 开发验证
 
 ```sh
 npm run build
-cargo test --locked --workspace
-node --test server/team-gateway.test.mjs
-cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-features
+node --test src/inquiry.test.mjs server/team-gateway.test.mjs
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```
 
 运行 `npm run dev` 后访问 `http://localhost:1420/?demo` 可用预设字幕演练开始、出字、结束和再次开始。真实采音、翻译质量和上屏时延由 Windows 实机验收。
+
+### 真实录音回放基准
+
+在 `desktop/` 中运行以下命令。需要 FFmpeg、Python 3、Node.js 24 和可访问上述接口的项目密钥。回放以正常播放速度进入生产版 P1 分句、Realtime 和询盘链路，衡量的是引擎事件时延。运行会调用付费 API，录音及结果应留在本机受限目录。
+
+```sh
+umask 077
+run_dir=$(mktemp -d "${TMPDIR:-/tmp}/agrobridge-replay.XXXXXX")
+ffmpeg -v error -i "/path/to/recording.wav" -ac 1 -ar 24000 -f s16le "$run_dir/playback.pcm"
+cargo build --locked -p agrobridge-core --features replay --bin agrobridge-replay
+python3 -c 'import getpass, subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], input=getpass.getpass("OpenAI API key: ") + "\n", text=True).returncode)' \
+  "${CARGO_TARGET_DIR:-target}/debug/agrobridge-replay" "$run_dir/playback.pcm" "$run_dir"
+node scripts/replay-metrics.mjs "$run_dir" "$run_dir/playback.pcm"
+```
+
+`metrics.json` 记录首字 P50/P95、字幕缺口、独立转写、询盘耗时和证据回查。空译文或仅听不清的片段会单列，句尾由录音电平估算。逐条核对与英文草稿见同目录的 `captions.json` 和 `workbench.json`。回放预设为巴基斯坦口音。用同一份 PCM、同一模型和接近的网络条件对比两次运行。
 
 ## P0 实机验收
 
@@ -96,7 +115,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 | P1 · 通话提醒 | Windows 端可开启提醒，根据 WhatsApp 通话按钮提示来电或通话中，用户手动开始 | 核对 WhatsApp 版本、界面语言、铃声和语音消息，测漏提醒、误提醒及弹窗延迟 |
 | P1 · 本地分句及重叠 | 约 80 ms 持续上行、自然停顿或 7/12 秒切分、250 ms 重叠、末尾提交及中英保守去重。模拟连接验证下一段可在上一段生成字幕时上行 | 实测短句首字 P50 ≤550 ms、长句边界、连读去重和改口归档 |
 | P1 · 重连、换线和清理 | 有界待译队列、15 秒限速重放、缺口标记、按服务端限流提示退避、45 分钟备用连接、六段文字摘要及历史音频删除确认重试 | 完成 5/20 秒断网、65 分钟耐久、备用连接失败、60 分钟波动 ±100 ms 的验收 |
-| P1 · 双语、术语和询盘 | 中文增量、英文核对、副行解析、三色高亮、字段来源、数量更正、待确认和英文草稿已进入工作台 | 测条件、否定、多产品归属、改口及缺单位样本。巴基斯坦和中东口音共至少 10 段，关键字段准确率目标 95% |
+| P1 · 双语、术语和询盘 | 中文增量、独立英文转写、字段原文与采样位置、数量更正、样品需求、待确认和英文草稿 | 测条件、否定、多产品归属、改口及缺单位样本。巴基斯坦和中东口音共至少 10 段，关键字段准确率目标 95% |
 | P1 · 词库和导入 | 839 条带来源的参考名称、易混词、地区预设、企业和客户词表预览及版本替换，按字符和 token 预算选择提示 | 业务团队需逐条审校。实机核对词条、易混词和导入数据对译文的实际效果 |
 | P1 · 桌面交互及本地纪要 | 实现三种窗口形态、Windows 磁吸、快捷键、点击穿透及托盘解除、暂停丢弃未译音频、字幕搜索与复制。显式保存的纪要使用加密 SQLite | 实机验收 DPI、双屏、焦点、快捷键冲突和暂停后零补发，并核对保存、检索、清除和退出后的行为 |
 | P1 · 打包、性能和成本 | Windows x64 NSIS 提供标准包和含 WebView2 的离线包。诊断记录首字时点、队列、RTT 和逐响应及全通 token 用量 | 待验收干净系统安装、升级和卸载，记录 4 小时 CPU/内存及 15 分钟实测成本 |

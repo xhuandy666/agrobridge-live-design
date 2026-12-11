@@ -1,4 +1,4 @@
-use agrobridge_core::{Accent, InquiryField};
+use agrobridge_core::{Accent, InquiryField, InquiryStatus, Polarity};
 use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -35,6 +35,10 @@ pub struct Line {
     final_text: bool,
     #[serde(default)]
     fields: Vec<InquiryField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inquiry_status: Option<InquiryStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caption_review: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,7 +183,7 @@ fn add_sheets(
     let inquiry = workbook.add_worksheet();
     inquiry.set_name("询盘字段")?;
     inquiry.set_freeze_panes(1, 0)?;
-    inquiry.set_column_range_width(0, 7, 22)?;
+    inquiry.set_column_range_width(0, 8, 22)?;
     inquiry.write_row_with_format(
         0,
         0u16,
@@ -192,6 +196,7 @@ fn add_sheets(
             "状态",
             "来源片段",
             "英文证据",
+            "语义限定",
         ],
         &labels,
     )?;
@@ -202,9 +207,33 @@ fn add_sheets(
         inquiry.write_string(row, 2, &entry.field.raw)?;
         inquiry.write_string(row, 3, &entry.field.value)?;
         inquiry.write_string(row, 4, &entry.field.unit)?;
-        inquiry.write_string(row, 5, &entry.status)?;
+        inquiry.write_string(
+            row,
+            5,
+            if entry.field.source.is_none() {
+                "旧记录 · 待复核"
+            } else {
+                &entry.status
+            },
+        )?;
         inquiry.write_number(row, 6, entry.sequence as f64)?;
         inquiry.write_string(row, 7, &entry.field.evidence)?;
+        let mut scope = Vec::new();
+        match entry.field.polarity {
+            Polarity::Affirmative => {}
+            Polarity::Negative => scope.push("否定"),
+            Polarity::Ambiguous => scope.push("语义待确认"),
+        }
+        if entry.field.question {
+            scope.push("问句");
+        }
+        if entry.field.conditional {
+            scope.push("条件");
+        }
+        if entry.field.correction {
+            scope.push("更正");
+        }
+        inquiry.write_string(row, 8, scope.join("、"))?;
     }
     let lines = workbook.add_worksheet();
     lines.set_name("字幕与通话")?;
@@ -244,7 +273,10 @@ fn add_sheets(
             if line.gap {
                 "此段未译"
             } else {
-                "已定稿"
+                line.caption_review
+                    .as_deref()
+                    .filter(|state| !state.is_empty())
+                    .unwrap_or("已定稿")
             },
         )?;
         lines.write_string(row, 4, &line.text)?;
@@ -266,6 +298,7 @@ fn kind_label(kind: agrobridge_core::FieldKind) -> &'static str {
         TradeTerm => "条款",
         Port => "港口",
         Document => "单证",
+        SampleRequest => "样品需求",
     }
 }
 

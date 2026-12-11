@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { desktop, type Summary } from "./desktop";
-import { draftConfirmation, entryId, fieldLabels, type Call, type Entry, type Field, type Line } from "./inquiry";
+import { copyableLine, draftConfirmation, entryId, fieldLabels, isFactual, type Call, type Entry, type Field, type Line } from "./inquiry";
 import { StreamText } from "./caption";
 import { Icon, Segmented, useFlash } from "./ui";
 import { reducedMotion } from "./motion";
@@ -38,7 +38,7 @@ const groupLabel = (field: Field) =>
 /** 更正项的前一个取值：用于在速记板里划掉旧值。 */
 function priorValue(lines: Line[], entry: Entry) {
   const { field } = entry;
-  if (!field.correction || !correctable.has(field.kind)) return null;
+  if (!field.correction || !isFactual(field) || !correctable.has(field.kind)) return null;
   const product = field.product.trim().toLowerCase();
   const at = lines.findIndex((line) => line.sequence === entry.sequence);
   for (let index = at - 1; index >= 0; index--) {
@@ -46,7 +46,7 @@ function priorValue(lines: Line[], entry: Entry) {
     if (!line.finalText || line.gap) continue;
     for (const candidate of line.fields) {
       const same = candidate.kind === field.kind && candidate.product.trim().toLowerCase() === product;
-      if (same && !candidate.correction && candidate.value) return fieldText(candidate);
+      if (same && isFactual(candidate) && !candidate.correction && candidate.value) return fieldText(candidate);
     }
   }
   return null;
@@ -99,7 +99,10 @@ function FieldRow({ entry, prior, readOnly, onJump, onCheck }: {
             {fieldText(field)}{field.question || field.conditional ? "？" : ""}
           </span>
         </span>
-        <span className="src">#{entry.sequence}{field.correction ? " · 更正" : ""}</span>
+        <span className="src">#{entry.sequence}{field.correction ? " · 更正" : ""}
+          {field.polarity === "negative" ? " · 否定" : field.polarity === "ambiguous" ? " · 语义待确认" : ""}
+          {!field.source && " · 旧记录"}
+        </span>
       </button>
       {!readOnly && (
         <button
@@ -170,6 +173,7 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
   }, [shownEntries]);
 
   const pendingCount = shownEntries.filter((entry) => entry.status === "待确认").length;
+  const incomplete = shownLines.filter((line) => line.inquiryStatus && line.inquiryStatus !== "completed").length;
   const draft = useMemo(() => (shownEntries.length ? draftConfirmation(shownEntries) : ""), [shownEntries]);
 
   const follow = !scrolledUp && selected === null;
@@ -207,7 +211,7 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
   const onSelect = useCallback((sequence: number) => select(sequence), [select]);
 
   const onCopy = useCallback((line: Line) => {
-    void copy([line.text, line.english].filter(Boolean).join("\n"));
+    void copy(copyableLine(line));
     window.clearTimeout(copyTimer.current);
     setCopiedLine(line.sequence);
     copyTimer.current = window.setTimeout(() => setCopiedLine(null), 1200);
@@ -345,6 +349,7 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
             <span className="chip">{groups.length} 组</span>
           </div>
           <div className="pins">
+            {incomplete > 0 && <p className="muted pad">{incomplete} 段未生成询盘核对结果，请回看通话。</p>}
             {!groups.length && <p className="muted pad">已定稿的询盘字段会出现在这里。</p>}
             {groups.map((group) => (
               <div className="pin" key={group.label}>

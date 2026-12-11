@@ -2,9 +2,12 @@
 mod call_reminder;
 mod capture;
 mod dialogue;
+mod inquiry;
 mod pilot;
 mod pilot_link;
 mod realtime;
+#[cfg(feature = "replay")]
+pub mod replay;
 mod segment;
 mod vocabulary;
 #[cfg(windows)]
@@ -12,6 +15,7 @@ mod whatsapp;
 
 pub use capture::{list_playback_devices, whatsapp_bounds};
 pub use dialogue::{Accent, FieldKind, InquiryField};
+pub use inquiry::{EvidenceLocation, InquiryStatus, Polarity};
 pub use realtime::{ConnectionSettings, TranslationMode, run_translation};
 pub use vocabulary::{BUILTIN_VERSION, PilotSettings, Term, prepare_vocabulary};
 
@@ -117,9 +121,20 @@ pub enum Event {
         start_sample: u64,
         end_sample: u64,
         text: String,
-        english: String,
-        fields: Vec<InquiryField>,
         final_text: bool,
+        at_ms: u64,
+    },
+    SourceTranscript {
+        sequence: u64,
+        revision: u32,
+        text: String,
+        at_ms: u64,
+    },
+    InquiryFields {
+        sequence: u64,
+        revision: u32,
+        status: InquiryStatus,
+        fields: Vec<InquiryField>,
         at_ms: u64,
     },
     PilotGap {

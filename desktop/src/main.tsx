@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { demo, desktop, type Anchor, type CallSignal, type Device, type Settings, type TranslationEvent } from "./desktop";
-import { assembleInquiry, type Accent, type Call, type Line } from "./inquiry";
+import { assembleInquiry, copyableLine, enrichLine, subtitleReview, type Accent, type Call, type Line, type LineEvidence } from "./inquiry";
 import { Caption } from "./caption";
 import { Banner, Icon, Popover, Segmented, Sheet, Slider, StatusPill, Switch, Wave, useFlash } from "./ui";
 import { SettingsSheet, type Display } from "./preferences";
@@ -126,7 +126,8 @@ function App() {
   const paintedSequence = visible && !visible.gap && /\p{Script=Han}/u.test(visible.text) ? visible.sequence : null;
   const entries = useMemo(() => assembleInquiry(lines, checked), [lines, checked]);
   const record = useMemo(() => metadata?.endedAt && lines.some((line) => line.finalText)
-    ? { ...metadata, lines: lines.filter((line) => line.finalText), inquiry: entries }
+    ? { ...metadata, lines: lines.filter((line) => line.finalText)
+      .map((line) => ({ ...line, captionReview: subtitleReview(line) || undefined })), inquiry: entries }
     : null, [metadata, lines, entries]);
   const canStart = Boolean(settings?.hasKey && deviceId && !refreshing);
   const stateText = sourceRecovery ? "正在重新识别音源" : waiting || phaseText[phase];
@@ -419,6 +420,21 @@ function App() {
     const sampleOffset = resume ? maxSample.current : 0;
     const priorSamples = resume ? sentSamples : 0;
     const firstDeltas = new Set<number>();
+    const evidenceBySequence = new Map<number, LineEvidence>();
+
+    function updateEvidence(sequence: number, update: LineEvidence) {
+      const prior = evidenceBySequence.get(sequence);
+      if (prior && prior.revision > update.revision) return;
+      const evidence = prior?.revision === update.revision ? { ...prior, ...update } : update;
+      evidenceBySequence.set(sequence, evidence);
+      // The pilot bounds pending audio and field work. Keep recent early
+      // events around until the matching caption revision arrives.
+      if (evidenceBySequence.size > 96) {
+        evidenceBySequence.delete(Math.min(...evidenceBySequence.keys()));
+      }
+      setLines((lines) => lines.map((line) => line.sequence === sequence ? enrichLine(line, evidence) : line));
+    }
+
     if (!resume) {
       const source = devices.find((device) => device.id === deviceId)?.name ?? "";
       const stamp = new Date().toISOString();
@@ -469,14 +485,32 @@ function App() {
         case "pilotCaption": {
           const sequence = offset + event.sequence;
           const line = event.type === "caption" ? { ...baseLine, ...event, sequence }
-            : { ...event, sequence, gap: false, startSample: event.startSample + sampleOffset, endSample: event.endSample + sampleOffset };
-          if (line.text) updateLine(line);
+            : { ...baseLine, ...event, sequence, startSample: event.startSample + sampleOffset, endSample: event.endSample + sampleOffset };
+          const evidence = event.type === "pilotCaption" ? evidenceBySequence.get(sequence) : undefined;
+          if (line.text) updateLine(evidence ? enrichLine(line, evidence) : line);
           if (event.finalText) log({ type: "final", sequence, atMs: event.atMs });
           else if (!firstDeltas.has(sequence) && /\p{Script=Han}/u.test(line.text)) {
             firstDeltas.add(sequence);
             setLatency(Math.max(0, Math.round(event.atMs - (requestedAt.current.get(sequence) ?? event.atMs))));
             log({ type: "delta", sequence, atMs: event.atMs });
           }
+          break;
+        }
+        case "sourceTranscript": {
+          const sequence = offset + event.sequence;
+          updateEvidence(sequence, { revision: event.revision, english: event.text });
+          log({ type: event.type, sequence, atMs: event.atMs, revision: event.revision });
+          break;
+        }
+        case "inquiryFields": {
+          const sequence = offset + event.sequence;
+          const fields = event.fields.map((field) => field.source ? {
+            ...field,
+            source: { ...field.source, sequence: field.source.sequence + offset,
+              startSample: field.source.startSample + sampleOffset, endSample: field.source.endSample + sampleOffset },
+          } : field);
+          updateEvidence(sequence, { revision: event.revision, fields, inquiryStatus: event.status });
+          log({ type: event.type, sequence, atMs: event.atMs, revision: event.revision, status: event.status, count: fields.length });
           break;
         }
         case "gap":
@@ -542,7 +576,7 @@ function App() {
     if (action === "passthrough") void togglePass();
     if (action === "unlock") setPass(false);
     if (action === "pause" && phase === "paused") void start(true);
-    if (action === "copy" && visible) void copy([visible.text, visible.english].filter(Boolean).join("\n"));
+    if (action === "copy" && visible) void copy(copyableLine(visible));
     if (action === "sourceHint") goForm("stage");
   };
 
@@ -573,7 +607,7 @@ function App() {
       </button>
       <button className="pop-item" disabled={!visible} onClick={() => {
         setPopover(null);
-        if (visible) void copy([visible.text, visible.english].filter(Boolean).join("\n"));
+        if (visible) void copy(copyableLine(visible));
       }}>
         <Icon name={copied ? "check" : "copy"} />复制字幕
       </button>
@@ -718,7 +752,7 @@ function App() {
         <span className="spacer" />
         <button className={pass ? "tool on" : "tool"} onClick={() => void togglePass()}><Icon name="cursor" />穿透</button>
         <button className="tool" onClick={() => goForm("workbench")}><Icon name="workbench" />工作台</button>
-        <button className="tool" disabled={!visible} onClick={() => visible && void copy([visible.text, visible.english].filter(Boolean).join("\n"))}>
+        <button className="tool" disabled={!visible} onClick={() => visible && void copy(copyableLine(visible))}>
           <Icon name={copied ? "check" : "copy"} />复制
         </button>
       </div>

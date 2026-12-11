@@ -1,6 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { assembleInquiry, type Accent, type Call, type Field, type Line } from "./inquiry";
+import { assembleInquiry, type Accent, type Call, type Field, type InquiryStatus, type Line } from "./inquiry";
 
 export type CallSignal = "none" | "incoming" | "connected";
 export type Device = { id: string; name: string; isDefault: boolean };
@@ -13,7 +13,9 @@ export type TranslationEvent =
   | { type: "requested"; sequence: number; atMs: number; vadStartMs: number | null; vadEndMs: number | null }
   | { type: "caption"; sequence: number; text: string; finalText: boolean; atMs: number }
   | { type: "pilotCaption"; sequence: number; revision: number; startSample: number; endSample: number;
-      text: string; english: string; fields: Field[]; finalText: boolean; atMs: number }
+      text: string; finalText: boolean; atMs: number }
+  | { type: "sourceTranscript"; sequence: number; revision: number; text: string; atMs: number }
+  | { type: "inquiryFields"; sequence: number; revision: number; status: InquiryStatus; fields: Field[]; atMs: number }
   | { type: "gap"; sequence: number; atMs: number }
   | { type: "pilotGap"; sequence: number; firstSequence: number; startSample: number; endSample: number }
   | { type: "recovery"; queuedMs: number; switching: boolean }
@@ -92,17 +94,21 @@ const fixtures: { text: string; english: string; fields: Field[] }[] = [
   ] },
 ];
 
-const demoLines: Line[] = fixtures.map((fixture, index) => ({
-  sequence: index + 1,
-  revision: 1,
-  startSample: index * 48000,
-  endSample: (index + 1) * 48000,
-  text: fixture.text,
-  english: fixture.english,
-  fields: fixture.fields,
-  gap: false,
-  finalText: true,
-}));
+const demoLines: Line[] = fixtures.map(({ text, english, fields }, index) => {
+  const span = { sequence: index + 1, revision: 1, startSample: index * 48000, endSample: (index + 1) * 48000 };
+  const encoder = new TextEncoder();
+  return {
+    ...span, text, english, gap: false, finalText: true,
+    fields: fields.map((item) => {
+      const position = english.indexOf(item.evidence);
+      const startByte = encoder.encode(english.slice(0, position)).length;
+      return {
+        ...item, polarity: "affirmative",
+        source: position < 0 ? undefined : { ...span, startByte, endByte: startByte + encoder.encode(item.evidence).length },
+      };
+    }),
+  };
+});
 
 const demoHistory: Call = {
   id: "demo-history",
@@ -170,14 +176,16 @@ export const desktop = {
     send(350, { type: "ready", model, atMs: 350 });
     send(420, { type: "vocabulary", version: "gb4839-2025-reference-1/customer-karachi-agro-2", entries: 812, characters: 0, tokens: 0 });
     send(440, { type: "queue", pending: 0, bufferedMs: 0 });
-    for (const [index, fixture] of fixtures.entries()) {
+    for (const [index, fixture] of demoLines.entries()) {
       const sequence = index + 1;
       const at = 850 + index * 1050;
       const timing = { sequence, revision: 1, startSample: index * 48000, endSample: sequence * 48000 };
       send(at, { type: "requested", sequence, atMs: at, vadStartMs: null, vadEndMs: null });
       send(at + 380, { type: "pilotCaption", ...timing, text: fixture.text.slice(0, 4),
-        english: "", fields: [], finalText: false, atMs: at + 380 });
-      send(at + 620, { type: "pilotCaption", ...timing, ...fixture, finalText: true, atMs: at + 620 });
+        finalText: false, atMs: at + 380 });
+      send(at + 480, { type: "sourceTranscript", ...timing, text: fixture.english, atMs: at + 480 });
+      send(at + 620, { type: "pilotCaption", ...timing, text: fixture.text, finalText: true, atMs: at + 620 });
+      send(at + 750, { type: "inquiryFields", ...timing, fields: fixture.fields, status: "completed", atMs: at + 750 });
     }
     if (instant) {
       handle({ type: "audio", level: 0.19, sentSamples: 576_000 });

@@ -1,5 +1,5 @@
 import { useMemo, useRef, type CSSProperties, type RefObject } from "react";
-import type { Field, Line } from "./inquiry";
+import { subtitleReview, type Field, type Line } from "./inquiry";
 
 const kindGroup: Record<Field["kind"], "product" | "qty" | "trade"> = {
   product: "product",
@@ -12,6 +12,7 @@ const kindGroup: Record<Field["kind"], "product" | "qty" | "trade"> = {
   tradeTerm: "trade",
   port: "trade",
   document: "trade",
+  sampleRequest: "trade",
 };
 
 type Run = { kind: "product" | "qty" | "trade" | null; text: string; at: number };
@@ -51,10 +52,12 @@ export function StreamText({ line, animate = true }: { line: Line; animate?: boo
   const delays = useRef(new Map<string, number>());
   const capsuleDelays = useRef(new Map<string, number>());
   const cells = useMemo(() => runs(line.text, line.fields), [line.text, line.fields]);
+  const review = subtitleReview(line);
   let capsule = 0;
 
   return (
     <>
+      {review && <span className="caption-review">［{review}］</span>}
       {cells.map((cell) => {
         const key = `${identity}:${cell.at}`;
         const first = seen.current.get(key) ?? 0;

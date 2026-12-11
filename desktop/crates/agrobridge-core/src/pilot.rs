@@ -7,7 +7,8 @@ use tokio::{sync::mpsc, task::JoinSet, time::MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::capture::{AudioFrame, FRAME_SAMPLES, SAMPLE_RATE};
-use crate::dialogue::{PILOT_INSTRUCTIONS, Subtitle, parse_subtitle, trim_overlap};
+use crate::dialogue::{PILOT_INSTRUCTIONS, translated_subtitle, trim_chinese_overlap};
+use crate::inquiry::{self, Extractor, InquiryStatus, SOURCE_WAIT, SourceSpan};
 use crate::pilot_link::{Command, Link, LinkEvent};
 use crate::realtime::{
     ApiError, ConnectError, ConnectionSettings, RateLimit, ServerEvent, Socket, connect, millis,
@@ -140,7 +141,12 @@ impl HistoryCleanup {
         true
     }
 
-    fn advance(&mut self, link: &Link, now: Instant) -> Result<(), Failure> {
+    fn advance(
+        &mut self,
+        link: &Link,
+        sources: &BTreeMap<String, PendingSource>,
+        now: Instant,
+    ) -> Result<(), Failure> {
         if self
             .pending
             .as_ref()
@@ -157,7 +163,11 @@ impl HistoryCleanup {
         {
             return Ok(());
         }
-        if let Some(id) = self.finished.front() {
+        if let Some(id) = self
+            .finished
+            .front()
+            .filter(|id| !sources.contains_key(*id))
+        {
             let event_id = format!("agrobridge-delete-{}", self.attempt + 1);
             if link.enqueue(Command::Control(json!({
                 "event_id": event_id,
@@ -176,11 +186,17 @@ impl HistoryCleanup {
     }
 }
 
+struct PendingSource {
+    span: SourceSpan,
+    deadline: Instant,
+}
+
 #[derive(Default)]
 struct Protocol {
     writing: Option<u64>,
     acknowledgements: VecDeque<u64>,
     seen_items: VecDeque<String>,
+    sources: BTreeMap<String, PendingSource>,
     active: Option<ResponseInFlight>,
     cleanup: HistoryCleanup,
     pacer: AudioPacer,
@@ -191,7 +207,7 @@ struct Protocol {
 struct Captions {
     context: VecDeque<String>,
     previous_chinese: String,
-    previous_english: String,
+    latest_source: Option<(u64, String)>,
 }
 
 #[derive(Default)]
@@ -362,6 +378,7 @@ pub(crate) async fn stream_pilot(
     let mut queue = PilotQueue::default();
     let mut segmenter = Segmenter::default();
     let mut captions = Captions::default();
+    let mut extractor = Extractor::new(&settings);
     let mut closing = None::<Instant>;
     let mut capture_ended = false;
     let mut rotation_boundary = None::<Instant>;
@@ -408,7 +425,7 @@ pub(crate) async fn stream_pilot(
                     }
                     Some(LinkEvent::Rtt(millis)) => emit(Event::TransportRtt { millis })?,
                     Some(LinkEvent::Provider(event)) => {
-                        failure = handle_event(event, &mut protocol, &mut queue, &mut captions, started, emit)?;
+                        failure = handle_event(event, &mut protocol, &mut queue, &mut captions, &mut extractor, started, emit)?;
                     }
                     Some(LinkEvent::Failed(error)) => failure = Some((error, None)),
                     None => failure = Some((Failure::Network, None)),
@@ -449,11 +466,27 @@ pub(crate) async fn stream_pilot(
                     }
                 }
             }
+            Some(Ok(completion)) = extractor.tasks.join_next(), if !extractor.tasks.is_empty() => {
+                inquiry::publish(completion, started, emit)?;
+            }
             _ = tick.tick() => {}
         }
 
         let now = Instant::now();
         let cursor = segmenter.cursor();
+        extractor.dispatch(now, started, emit)?;
+        for source in protocol
+            .sources
+            .values()
+            .filter(|source| now >= source.deadline)
+        {
+            inquiry::publish(
+                (source.span, InquiryStatus::SourceUnavailable, Vec::new()),
+                started,
+                emit,
+            )?;
+        }
+        protocol.sources.retain(|_, source| now < source.deadline);
         if closing.is_some_and(|at| now.duration_since(at) >= DRAIN_LIMIT) {
             while let Some(job) = queue.jobs.pop_front() {
                 queue.discard(job, cursor);
@@ -461,7 +494,11 @@ pub(crate) async fn stream_pilot(
             queue.publish_gaps(emit)?;
             return Ok(());
         }
-        if capture_ended && queue.jobs.is_empty() {
+        if capture_ended
+            && queue.jobs.is_empty()
+            && protocol.sources.is_empty()
+            && !extractor.remaining()
+        {
             queue.publish_gaps(emit)?;
             return Ok(());
         }
@@ -486,6 +523,7 @@ pub(crate) async fn stream_pilot(
             rotation_boundary = Some(now);
         }
         let drained_at_boundary = rotation_boundary.is_some()
+            && protocol.sources.is_empty()
             && queue
                 .jobs
                 .iter()
@@ -622,7 +660,12 @@ fn drive_link(
             .join("\n");
         let (version, guidance, entries, characters, tokens) = {
             let vocabulary = settings.read().map_err(|_| Failure::Configuration)?;
-            let (guidance, entries, characters, tokens) = vocabulary.guidance(&history);
+            let prior_source = captions
+                .latest_source
+                .as_ref()
+                .filter(|(sequence, _)| *sequence < job.head.sequence)
+                .map_or("", |(_, source)| source.as_str());
+            let (guidance, entries, characters, tokens) = vocabulary.guidance(prior_source);
             (
                 vocabulary.version.clone(),
                 guidance,
@@ -701,7 +744,7 @@ fn drive_link(
             }
         }
     }
-    protocol.cleanup.advance(link, now)
+    protocol.cleanup.advance(link, &protocol.sources, now)
 }
 
 type Recovery = Option<(Failure, Option<Duration>)>;
@@ -711,6 +754,7 @@ fn handle_event(
     protocol: &mut Protocol,
     queue: &mut PilotQueue,
     captions: &mut Captions,
+    extractor: &mut Extractor,
     started: Instant,
     emit: &impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<Recovery, Failure> {
@@ -730,7 +774,64 @@ fn handle_event(
             if protocol.seen_items.len() > 64 {
                 protocol.seen_items.pop_front();
             }
+            let span = SourceSpan {
+                sequence,
+                revision: job.revision,
+                start_sample: job.head.start,
+                end_sample: job.end.unwrap_or(job.head.start),
+            };
+            protocol.sources.insert(
+                item_id.clone(),
+                PendingSource {
+                    span,
+                    deadline: Instant::now() + SOURCE_WAIT,
+                },
+            );
             job.submitted = Submitted::Committed(item_id);
+        }
+        ServerEvent::Transcribed {
+            item_id,
+            transcript,
+            logprobs,
+        } => {
+            if let Some(source) = protocol.sources.remove(&item_id) {
+                let span = source.span;
+                if transcript.trim().is_empty() || transcript.len() > 4_096 {
+                    inquiry::publish(
+                        (span, InquiryStatus::SourceUnavailable, Vec::new()),
+                        started,
+                        emit,
+                    )?;
+                    return Ok(None);
+                }
+                emit(Event::SourceTranscript {
+                    sequence: span.sequence,
+                    revision: span.revision,
+                    text: transcript.clone(),
+                    at_ms: millis(started),
+                })?;
+                if captions
+                    .latest_source
+                    .as_ref()
+                    .is_none_or(|(sequence, _)| *sequence <= span.sequence)
+                {
+                    captions.latest_source = Some((span.sequence, transcript.clone()));
+                }
+                if let Some(status) =
+                    extractor.enqueue(item_id, span, transcript, logprobs.unwrap_or_default())
+                {
+                    inquiry::publish((span, status, Vec::new()), started, emit)?;
+                }
+            }
+        }
+        ServerEvent::TranscriptionFailed { item_id } => {
+            if let Some(source) = protocol.sources.remove(&item_id) {
+                inquiry::publish(
+                    (source.span, InquiryStatus::SourceUnavailable, Vec::new()),
+                    started,
+                    emit,
+                )?;
+            }
         }
         ServerEvent::ResponseCreated { response } => {
             if let Some(active) = &mut protocol.active
@@ -753,9 +854,10 @@ fn handle_event(
                     .filter(|job| job.head.sequence == active.sequence)
             {
                 active.draft.push_str(&delta);
-                let subtitle =
-                    captions.deduplicate(job, parse_subtitle(&active.draft, false), false);
-                emit(caption_event(job, subtitle, false, started))?;
+                let subtitle = translated_subtitle(&active.draft);
+                if !subtitle.is_empty() {
+                    emit(caption_event(job, subtitle, false, started))?;
+                }
             }
         }
         ServerEvent::Done { response } => {
@@ -792,25 +894,28 @@ fn handle_event(
                 .filter(|part| part["type"] == "output_text")
                 .filter_map(|part| part["text"].as_str())
                 .collect();
-            let subtitle = parse_subtitle(
-                if text.trim().is_empty() {
-                    &active.draft
-                } else {
-                    &text
-                },
-                true,
-            );
-            let subtitle = captions.deduplicate(&job, subtitle, true);
+            let subtitle = translated_subtitle(if text.trim().is_empty() {
+                &active.draft
+            } else {
+                &text
+            });
+            let subtitle = if job.head.overlap == 0 {
+                subtitle
+            } else {
+                trim_chinese_overlap(&captions.previous_chinese, &subtitle)
+            };
             if let Submitted::Committed(id) = &job.submitted {
                 protocol.cleanup.finished.push_back(id.clone());
             }
-            if subtitle.chinese.trim().is_empty() {
-                queue.discard(job, 0);
+            queue.publish_gaps(emit)?;
+            let subtitle = if subtitle.is_empty() {
+                // Preserve the segment and its independent source for review.
+                "[听不清]".to_owned()
             } else {
-                queue.publish_gaps(emit)?;
                 captions.remember(&subtitle);
-                emit(caption_event(&job, subtitle, true, started))?;
-            }
+                subtitle
+            };
+            emit(caption_event(&job, subtitle, true, started))?;
         }
         ServerEvent::ItemDeleted { item_id } => protocol.cleanup.confirm(&item_id),
         ServerEvent::RateLimits { rate_limits } => {
@@ -827,28 +932,9 @@ fn handle_event(
 }
 
 impl Captions {
-    fn deduplicate(&self, job: &Job, mut subtitle: Subtitle, complete: bool) -> Subtitle {
-        if job.head.overlap != 0 && !subtitle.fields.iter().any(|field| field.correction) {
-            subtitle.english = trim_overlap(&self.previous_english, &subtitle.english);
-            if complete {
-                subtitle.chinese = crate::dialogue::trim_chinese_overlap(
-                    &self.previous_chinese,
-                    &subtitle.chinese,
-                );
-            }
-        }
-        subtitle
-    }
-
-    fn remember(&mut self, subtitle: &Subtitle) {
-        self.previous_chinese.clone_from(&subtitle.chinese);
-        self.previous_english.clone_from(&subtitle.english);
-        self.context.push_back(
-            format!("{} / {}", subtitle.chinese, subtitle.english)
-                .chars()
-                .take(240)
-                .collect(),
-        );
+    fn remember(&mut self, subtitle: &str) {
+        self.previous_chinese = subtitle.to_owned();
+        self.context.push_back(subtitle.chars().take(240).collect());
         if self.context.len() > 6 {
             self.context.pop_front();
         }
@@ -892,15 +978,13 @@ fn future_retry(
     now + hinted.unwrap_or(backoff).max(backoff)
 }
 
-fn caption_event(job: &Job, subtitle: Subtitle, final_text: bool, started: Instant) -> Event {
+fn caption_event(job: &Job, text: String, final_text: bool, started: Instant) -> Event {
     Event::PilotCaption {
         sequence: job.head.sequence,
         revision: job.revision,
         start_sample: job.head.start,
         end_sample: job.end.unwrap_or(job.head.start),
-        text: subtitle.chinese,
-        english: subtitle.english,
-        fields: subtitle.fields,
+        text,
         final_text,
         at_ms: millis(started),
     }
@@ -1067,6 +1151,10 @@ mod tests {
                             responses += 1;
                             assert_eq!(wire["response"]["metadata"]["sequence"], responses.to_string());
                             assert_eq!(wire["response"]["input"][0]["id"], format!("item-{responses}"));
+                            crate::realtime::send(&mut socket, &json!({
+                                "type":"conversation.item.input_audio_transcription.failed",
+                                "item_id":format!("item-{responses}"),
+                            })).await.unwrap();
                             let id = format!("r{responses}");
                             crate::realtime::send(&mut socket, &json!({
                                 "type":"response.created","response":{

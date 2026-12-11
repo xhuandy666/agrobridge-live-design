@@ -34,6 +34,7 @@ Windows 安装包未做发布者签名，macOS 应用使用本地签名且未经
 
 0.3 是双端试用版。真实 WhatsApp 通话的兼容性、译文准确度和时延留待实机验收。 [阶段进度与剩余任务](desktop/README.md#开发计划核对)
 
+- 当前主分支的本地分句模式将中文字幕、英文转写和询盘提取拆开处理。字段关联音频片段和原文证据，支持检查数量、样品动作和语义限定。 [录音回放基准](desktop/README.md#真实录音回放基准)
 - [桌面端源码和构建说明](desktop/README.md)
 - [开发文档 v0.3 与阶段验收标准](desktop/docs/AgroBridge-Live-开发文档.md)
 - [交互设计原型](https://xhuandy666.github.io/agrobridge-live-design/) · [产品与技术设计 v1.0](AgroBridge-Live-Design-Document.md)

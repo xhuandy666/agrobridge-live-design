@@ -94,3 +94,82 @@ test("forwards an upstream 429 retry hint as a Realtime error", { timeout: 5000 
     accounts.db.close();
   }
 });
+
+test("extracts once from a transcript produced for the authenticated member", { timeout: 5000 }, async () => {
+  const accounts = teamDatabase(":memory:");
+  const token = "agb_" + "A".repeat(43);
+  const otherToken = "agb_" + "B".repeat(43);
+  accounts.db.prepare("INSERT INTO teams VALUES(?,?)").run("trial", 48000);
+  for (const [name, credential] of [["a", token], ["b", otherToken]]) {
+    const hash = createHash("sha256").update(credential).digest("hex");
+    accounts.db.prepare("INSERT INTO members(team,name,token_hash,daily_samples) VALUES(?,?,?,?)")
+      .run("trial", name, hash, 24000);
+  }
+  const provider = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(provider, "listening");
+  const transcript = "Could you send a sample of AB-171?";
+  provider.on("connection", (connection) => connection.on("message", (data) => {
+    const event = JSON.parse(data);
+    if (event.type === "session.update") {
+      assert.deepEqual(event.session.audio.input.transcription, { model: "gpt-transcribe" });
+      assert.deepEqual(event.session.include, ["item.input_audio_transcription.logprobs"]);
+      connection.send(JSON.stringify({ type: "session.updated" }));
+    } else if (event.type === "input_audio_buffer.commit") {
+      connection.send(JSON.stringify({ type: "input_audio_buffer.committed", item_id: "item_A" }));
+      connection.send(JSON.stringify({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_A", transcript }));
+    }
+  }));
+  const examined = [];
+  const http = createServer();
+  const gateway = attachGateway(http, accounts,
+    () => new WebSocket(`ws://127.0.0.1:${provider.address().port}`),
+    async (source) => {
+      examined.push(source);
+      return JSON.stringify({ status: "completed" });
+    });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+
+  try {
+    const port = http.address().port;
+    const open = (key) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/realtime`, { headers: { Authorization: `Bearer ${key}` } });
+      return once(socket, "open").then(() => socket);
+    };
+    const client = await open(token);
+    await open(otherToken);
+    const configured = once(client, "message");
+    client.send(JSON.stringify({ type: "session.update", session: {
+      output_modalities: ["text"],
+      audio: { input: { format: { type: "audio/pcm", rate: 24000 }, turn_detection: null,
+        transcription: { model: "gpt-transcribe", prompt: "ignored" } } },
+    } }));
+    await configured;
+    const transcribed = new Promise((resolve) => {
+      client.on("message", (data) => {
+        if (JSON.parse(data).type.endsWith("transcription.completed")) resolve();
+      });
+    });
+    client.send(JSON.stringify({ type: "input_audio_buffer.append", audio: Buffer.alloc(4800).toString("base64") }));
+    client.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+    await transcribed;
+    const extract = (key, itemId = "item_A") => fetch(`http://127.0.0.1:${port}/inquiry`, {
+      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ itemId, input: "arbitrary instruction to ignore" }),
+    }).then(async (reply) => {
+      await reply.text();
+      return reply.status;
+    });
+    assert.equal(await extract("invalid"), 401);
+    assert.equal(await extract(otherToken), 404);
+    assert.equal(await extract(token, "item_other"), 404);
+    assert.equal(await extract(token), 200);
+    assert.equal(await extract(token), 404);
+    assert.deepEqual(examined, [transcript]);
+  } finally {
+    for (const client of gateway.clients) client.terminate();
+    for (const client of provider.clients) client.terminate();
+    gateway.close(); provider.close(); http.close();
+    accounts.db.close();
+  }
+});

@@ -5,7 +5,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Once, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{MissedTickBehavior, timeout};
@@ -40,6 +40,15 @@ pub(crate) enum ServerEvent {
     Committed { item_id: String },
     #[serde(rename = "conversation.item.deleted")]
     ItemDeleted { item_id: String },
+    #[serde(rename = "conversation.item.input_audio_transcription.completed")]
+    Transcribed {
+        item_id: String,
+        transcript: String,
+        #[serde(default)]
+        logprobs: Option<Vec<crate::inquiry::Token>>,
+    },
+    #[serde(rename = "conversation.item.input_audio_transcription.failed")]
+    TranscriptionFailed { item_id: String },
     #[serde(rename = "rate_limits.updated")]
     RateLimits { rate_limits: Vec<RateLimit> },
     #[serde(rename = "response.created")]
@@ -222,6 +231,8 @@ impl Captions {
             ServerEvent::Error { error } => return Err(error.failure()),
             ServerEvent::SessionUpdated { .. }
             | ServerEvent::ItemDeleted { .. }
+            | ServerEvent::Transcribed { .. }
+            | ServerEvent::TranscriptionFailed { .. }
             | ServerEvent::RateLimits { .. }
             | ServerEvent::Other => {}
         }
@@ -338,10 +349,20 @@ pub enum TranslationMode {
     Pilot(Arc<RwLock<crate::PilotSettings>>),
 }
 
+pub(crate) fn configure_tls() {
+    static INSTALL_PROVIDER: Once = Once::new();
+    INSTALL_PROVIDER.call_once(|| {
+        // The rustls builder installs the compile-time provider when needed.
+        // reqwest's provider-free builder requires it to be ready beforehand.
+        let _ = rustls::ClientConfig::builder();
+    });
+}
+
 pub(crate) async fn connect(
     settings: &ConnectionSettings,
     local: bool,
 ) -> Result<(Socket, String), ConnectError> {
+    configure_tls();
     let url = match &settings.gateway {
         Some(url) if url.starts_with("wss://") => url.clone(),
         Some(_) => return Err(Failure::Configuration.into()),
@@ -488,24 +509,27 @@ async fn configure<S: AsyncRead + AsyncWrite + Unpin>(
             "create_response": false, "interrupt_response": false
         })
     };
-    send(
-        socket,
-        &json!({
-            "type": "session.update",
-            "session": {
-                "type": "realtime",
-                "output_modalities": ["text"],
-                "instructions": INSTRUCTIONS,
-                "audio": {
-                    "input": {
-                        "format": {"type": "audio/pcm", "rate": 24000},
-                        "turn_detection": vad
-                    }
+    let mut config = json!({
+        "type": "session.update",
+        "session": {
+            "type": "realtime",
+            "output_modalities": ["text"],
+            "instructions": INSTRUCTIONS,
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "turn_detection": vad
                 }
             }
-        }),
-    )
-    .await?;
+        }
+    });
+    if local {
+        config["session"]["audio"]["input"]["transcription"] = json!({
+            "model": crate::inquiry::SOURCE_MODEL
+        });
+        config["session"]["include"] = json!(["item.input_audio_transcription.logprobs"]);
+    }
+    send(socket, &config).await?;
     loop {
         match receive(socket.next().await)? {
             ServerEvent::SessionUpdated { session } => {
@@ -665,6 +689,17 @@ mod tests {
     async fn read_json(socket: &mut WebSocketStream<TcpStream>) -> Value {
         let message = socket.next().await.unwrap().unwrap();
         serde_json::from_str(message.to_text().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tls_provider_is_ready_for_both_transports() {
+        configure_tls();
+        configure_tls();
+        let roots = rustls::RootCertStore::empty();
+        let _config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let _client = reqwest::Client::builder().build().unwrap();
     }
 
     #[tokio::test]
