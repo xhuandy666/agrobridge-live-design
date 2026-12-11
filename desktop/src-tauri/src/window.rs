@@ -243,10 +243,7 @@ pub fn window_frame(
         ("center", Some(area)) => {
             let (origin_x, origin_y) = (f64::from(area.position.x), f64::from(area.position.y));
             let (area_w, area_h) = (f64::from(area.size.width), f64::from(area.size.height));
-            (
-                origin_x + (area_w - w) / 2.0,
-                origin_y + (area_h - h) / 2.0,
-            )
+            (origin_x + (area_w - w) / 2.0, origin_y + (area_h - h) / 2.0)
         }
         ("center", None) => (
             left + (f64::from(size.width) - w) / 2.0,

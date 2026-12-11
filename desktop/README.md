@@ -1,6 +1,6 @@
 # AgroBridge Live
 
-WhatsApp Desktop 通话字幕助手。0.2 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
+WhatsApp Desktop 通话字幕助手。0.3 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
 
 [下载安装与上手指南](../README.md) · [开发文档与阶段验收标准](docs/AgroBridge-Live-开发文档.md)
 
@@ -21,7 +21,7 @@ NSIS 安装包在 `target/release/bundle/nsis/`。在已安装 WebView2 的试�
 npm run tauri build -- --config src-tauri/tauri.windows-offline.conf.json --bundles nsis
 ```
 
-1. 在支持 OpenAI API 的地区打开应用，经「设置凭据」输入已开通 Realtime 访问的项目 API 密钥。密钥由 Windows 凭据管理器保管，可在应用中移除。
+1. 在支持 OpenAI API 的地区打开应用，经「设置」中的「凭据」输入已开通 Realtime 访问的项目 API 密钥。密钥由 Windows 凭据管理器保管，可在应用中移除。
 2. 接通 WhatsApp Desktop 语音电话，在字幕助手选择音源后点击「开始翻译」。P0 对照组选「系统声音」和「云端 · 中文字幕」，播放设备只播放客户语音。P1 组选「WhatsApp 进程」和「本地 · 双语询盘」。显示「已就绪」后，请对方讲话。
 3. 验证字幕随增量更新，定稿后保留最近两句。最后一句定稿后点击「结束翻译」。遇到设备或网络故障，可刷新播放设备后重新开始。
 
@@ -31,7 +31,7 @@ npm run tauri build -- --config src-tauri/tauri.windows-offline.conf.json --bund
 
 macOS 版本选定 WhatsApp 应用声音，依赖 ScreenCaptureKit。首轮试点使用 Apple Silicon、macOS 13 或更新版本和 WhatsApp 桌面应用。应用在开始时由系统请求屏幕与系统录音权限。凭据用 macOS 钥匙串保存。[Apple ScreenCaptureKit 说明](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)
 
-`npm run tauri build -- --bundles app` 生成 macOS 应用，输出位于 `target/release/bundle/macos/`。0.2 的 DMG 含 Apple Silicon 应用，采用本地签名，未经 Apple 公证。[Release v0.2](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.2)
+`npm run tauri build -- --bundles app` 生成 macOS 应用，输出位于 `target/release/bundle/macos/`。0.3 的 DMG 含 Apple Silicon 应用，采用本地签名，未经 Apple 公证。[Release v0.3](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.3)
 
 - 「暂停」停止采音、丢弃未译音频，并关掉当前连接。「继续翻译」开启新连接，已定稿字幕留在同一通电话里。系统托盘也可暂停或关闭点击穿透。
 - 企业词表和客户词表在设置中分别预览与替换。表头需要 `product_zh` 和 `product_en`，可选 `aliases`、`formulations`、`default_packing`、`region`。内置 839 条有来源的农化名称参考词及常见易混词提示。按导入词表、地区和近段上下文选词，单段参考提示限制为 480 个本地估算 token 和 2,400 个字符。参考词仍待业务审校。[参考词条来源](crates/agrobridge-core/data/README.md)
@@ -86,7 +86,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 ## 开发计划核对
 
-以下按 [开发文档 v0.3](docs/AgroBridge-Live-开发文档.md) 跟踪 P0–P2。0.2 包含已合入的 P1 工程改动。词条业务审校、实机验收和 P2 的部署联调仍待完成。
+以下按 [开发文档 v0.3](docs/AgroBridge-Live-开发文档.md) 跟踪 P0–P2。0.3 在 P1 工程改动的基础上更新了桌面界面和两端窗口恢复。词条业务审校、实机验收和 P2 的部署联调仍待完成。
 
 | 阶段与任务 | 源码与交付现状 | 待完成事项 |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 | P1 · 双语、术语和询盘 | 中文增量、英文核对、副行解析、三色高亮、字段来源、数量更正、待确认和英文草稿已进入工作台 | 测条件、否定、多产品归属、改口及缺单位样本。巴基斯坦和中东口音共至少 10 段，关键字段准确率目标 95% |
 | P1 · 词库和导入 | 839 条带来源的参考名称、易混词、地区预设、企业和客户词表预览及版本替换，按字符和 token 预算选择提示 | 业务团队需逐条审校。实机核对词条、易混词和导入数据对译文的实际效果 |
 | P1 · 桌面交互及本地纪要 | 实现三种窗口形态、Windows 磁吸、快捷键、点击穿透及托盘解除、暂停丢弃未译音频、字幕搜索与复制。显式保存的纪要使用加密 SQLite | 实机验收 DPI、双屏、焦点、快捷键冲突和暂停后零补发，并核对保存、检索、清除和退出后的行为 |
-| P1 · 打包、性能和成本 | Windows x64 NSIS 标准包 5.81 MiB，含 WebView2 的离线包 291.24 MiB。诊断记录首字时点、队列、RTT 和逐响应及全通 token 用量 | 待验收干净系统安装、升级和卸载，记录 4 小时 CPU/内存及 15 分钟实测成本 |
+| P1 · 打包、性能和成本 | Windows x64 NSIS 提供标准包和含 WebView2 的离线包。诊断记录首字时点、队列、RTT 和逐响应及全通 token 用量 | 待验收干净系统安装、升级和卸载，记录 4 小时 CPU/内存及 15 分钟实测成本 |
 | P2 · macOS 和数据工具 | Apple Silicon 试用包，使用 ScreenCaptureKit。已实现跨通话检索、Excel 询盘台账及客户词表 | 待验收真实通话采音与隔离、系统授权、暂停和窗口行为。需核对真实 XLSX 导入、导出及纪要跨次启动；正式分发仍需签名公证 |
 | P2 · 团队账户和配额 | 单节点 WSS 网关支持管理员发放/撤销成员令牌、团队与成员每日音频配额。模拟测试覆盖鉴权和超额拦截 | 待配置并部署正式环境，联调 TLS、实际模型、额度和用量对账 |
 
