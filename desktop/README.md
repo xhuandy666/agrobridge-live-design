@@ -1,8 +1,8 @@
 # AgroBridge Live
 
-WhatsApp Desktop 通话字幕助手。0.2.1 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
+WhatsApp Desktop 通话字幕助手。0.2 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
 
-[开发文档与阶段验收标准](docs/AgroBridge-Live-开发文档.md)
+[下载安装与上手指南](../README.md) · [开发文档与阶段验收标准](docs/AgroBridge-Live-开发文档.md)
 
 ## 在 Windows 构建和运行
 
@@ -31,7 +31,7 @@ npm run tauri build -- --config src-tauri/tauri.windows-offline.conf.json --bund
 
 macOS 版本选定 WhatsApp 应用声音，依赖 ScreenCaptureKit。首轮试点使用 Apple Silicon、macOS 13 或更新版本和 WhatsApp 桌面应用。应用在开始时由系统请求屏幕与系统录音权限。凭据用 macOS 钥匙串保存。[Apple ScreenCaptureKit 说明](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)
 
-`npm run tauri build -- --bundles app` 生成 macOS 应用。试用版采用本地构建签名，正式对外分发需要签名和公证。
+`npm run tauri build -- --bundles app` 生成 macOS 应用，输出位于 `target/release/bundle/macos/`。0.2 的 DMG 含 Apple Silicon 应用，采用本地签名，未经 Apple 公证。[Release v0.2](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.2)
 
 - 「暂停」停止采音、丢弃未译音频，并关掉当前连接。「继续翻译」开启新连接，已定稿字幕留在同一通电话里。系统托盘也可暂停或关闭点击穿透。
 - 企业词表和客户词表在设置中分别预览与替换。表头需要 `product_zh` 和 `product_en`，可选 `aliases`、`formulations`、`default_packing`、`region`。内置 839 条有来源的农化名称参考词及常见易混词提示。按导入词表、地区和近段上下文选词，单段参考提示限制为 480 个本地估算 token 和 2,400 个字符。参考词仍待业务审校。[参考词条来源](crates/agrobridge-core/data/README.md)
@@ -86,7 +86,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 ## 开发计划核对
 
-以下按 [开发文档 v0.3](docs/AgroBridge-Live-开发文档.md) 跟踪 P0–P2。0.2.1 交付 P1 的工程改动。词条业务审校、实机验收和 P2 的部署联调仍待完成。
+以下按 [开发文档 v0.3](docs/AgroBridge-Live-开发文档.md) 跟踪 P0–P2。0.2 包含已合入的 P1 工程改动。词条业务审校、实机验收和 P2 的部署联调仍待完成。
 
 | 阶段与任务 | 源码与交付现状 | 待完成事项 |
 | --- | --- | --- |
