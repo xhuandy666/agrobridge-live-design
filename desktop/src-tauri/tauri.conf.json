@@ -15,10 +15,13 @@
         "label": "main",
         "title": "AgroBridge Live",
         "width": 780,
-        "height": 590,
-        "minWidth": 420,
-        "minHeight": 78,
-        "alwaysOnTop": true
+        "height": 520,
+        "alwaysOnTop": true,
+        "decorations": false,
+        "transparent": true,
+        "resizable": false,
+        "maximizable": false,
+        "shadow": false
       }
     ],
     "security": {

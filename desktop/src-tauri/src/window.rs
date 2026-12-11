@@ -211,17 +211,71 @@ pub async fn set_shortcut(
     Ok(settings.values().cloned().collect())
 }
 
+/// 按锚点调整窗口尺寸：底边、顶边、右上角或工作区居中，并始终留在工作区内。
 #[tauri::command]
-pub fn window_mode(window: tauri::WebviewWindow, mode: String) -> Result<(), String> {
-    let size = match mode.as_str() {
-        "capsule" => LogicalSize::new(430.0, 78.0),
-        "captions" => LogicalSize::new(760.0, 198.0),
-        "workbench" => LogicalSize::new(1000.0, 740.0),
-        _ => LogicalSize::new(780.0, 590.0),
+pub fn window_frame(
+    window: tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+    anchor: String,
+) -> Result<(), String> {
+    let failure = || "无法调整字幕窗口。".to_string();
+    let scale = window.scale_factor().map_err(|_| failure())?;
+    let position = window.inner_position().map_err(|_| failure())?;
+    let size = window.inner_size().map_err(|_| failure())?;
+    let area = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| *monitor.work_area());
+
+    let mut width = width.round().max(1.0);
+    let mut height = height.round().max(1.0);
+    if let Some(area) = &area {
+        width = width.min(f64::from(area.size.width) / scale);
+        height = height.min(f64::from(area.size.height) / scale);
+    }
+    let (w, h) = (width * scale, height * scale);
+    let (left, top) = (f64::from(position.x), f64::from(position.y));
+    let (right, bottom) = (left + f64::from(size.width), top + f64::from(size.height));
+
+    let (mut x, mut y) = match (anchor.as_str(), &area) {
+        ("center", Some(area)) => {
+            let (origin_x, origin_y) = (f64::from(area.position.x), f64::from(area.position.y));
+            let (area_w, area_h) = (f64::from(area.size.width), f64::from(area.size.height));
+            (
+                origin_x + (area_w - w) / 2.0,
+                origin_y + (area_h - h) / 2.0,
+            )
+        }
+        ("center", None) => (
+            left + (f64::from(size.width) - w) / 2.0,
+            top + (f64::from(size.height) - h) / 2.0,
+        ),
+        ("top", _) => ((left + right - w) / 2.0, top),
+        ("topRight", _) => (right - w, top),
+        _ => ((left + right - w) / 2.0, bottom - h),
     };
+    if let Some(area) = &area {
+        let (origin_x, origin_y) = (f64::from(area.position.x), f64::from(area.position.y));
+        let far_x = origin_x + f64::from(area.size.width) - w;
+        let far_y = origin_y + f64::from(area.size.height) - h;
+        x = x.clamp(origin_x, far_x.max(origin_x));
+        y = y.clamp(origin_y, far_y.max(origin_y));
+    }
+
     window
-        .set_size(size)
-        .map_err(|_| "无法调整字幕窗口。".into())
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|_| failure())?;
+    window
+        .set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
+        .map_err(|_| failure())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn hide_window(window: tauri::WebviewWindow) {
+    let _ = window.hide();
 }
 
 #[tauri::command]
