@@ -99,8 +99,11 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn show_window(app: &AppHandle, focus: bool) {
+pub(crate) fn show_window(app: &AppHandle, focus: bool) {
     if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
         let _ = window.show();
         if focus {
             let _ = window.set_focus();
@@ -128,7 +131,9 @@ fn bind(app: &AppHandle, action: &str, keys: &str) -> Result<(), String> {
             }
             if action == "visibility" {
                 if let Some(window) = app.get_webview_window("main") {
-                    if window.is_visible().unwrap_or(false) {
+                    if window.is_visible().unwrap_or(false)
+                        && !window.is_minimized().unwrap_or(false)
+                    {
                         let _ = window.hide();
                     } else {
                         show_window(app, false);

@@ -299,6 +299,12 @@ fn main() {
             window::shortcut_settings,
             window::set_shortcut,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start AgroBridge Live");
+        .build(tauri::generate_context!())
+        .expect("failed to start AgroBridge Live")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                window::show_window(_app, true);
+            }
+        });
 }
