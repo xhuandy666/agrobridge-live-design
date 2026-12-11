@@ -267,7 +267,13 @@ fn copy_text(app: AppHandle, value: String) -> Result<(), String> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        window::show_window(app, true);
+    }));
+
+    builder
         .manage(Translation::default())
         .manage(dictionaries::Pending::default())
         .manage(window::Shortcuts::default())
