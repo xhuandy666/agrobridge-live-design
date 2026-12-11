@@ -1,6 +1,6 @@
 # AgroBridge Live
 
-WhatsApp Desktop 通话字幕助手。0.3 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
+WhatsApp Desktop 通话字幕助手。0.4 试用版提供中文流式字幕、英文核对、询盘工作台和本机加密纪要。Windows 支持 WhatsApp 进程采音和系统声音，macOS 面向 WhatsApp 应用声音。
 
 [下载安装与上手指南](../README.md) · [开发文档与阶段验收标准](docs/AgroBridge-Live-开发文档.md)
 
@@ -31,12 +31,12 @@ npm run tauri build -- --config src-tauri/tauri.windows-offline.conf.json --bund
 
 macOS 版本选定 WhatsApp 应用声音，依赖 ScreenCaptureKit。首轮试点使用 Apple Silicon、macOS 13 或更新版本和 WhatsApp 桌面应用。应用在开始时由系统请求屏幕与系统录音权限。凭据用 macOS 钥匙串保存。[Apple ScreenCaptureKit 说明](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos)
 
-`npm run tauri build -- --bundles app` 生成 macOS 应用，输出位于 `target/release/bundle/macos/`。0.3 的 DMG 含 Apple Silicon 应用，采用本地签名，未经 Apple 公证。[Release v0.3](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.3)
+`npm run tauri build -- --bundles app` 生成 macOS 应用，输出位于 `target/release/bundle/macos/`。0.4 的 DMG 含 Apple Silicon 应用，采用本地签名，未经 Apple 公证。[Release v0.4](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.4)
 
 - 「暂停」停止采音、丢弃未译音频，并关掉当前连接。「继续翻译」开启新连接，已定稿字幕留在同一通电话里。系统托盘也可暂停或关闭点击穿透。
 - 企业词表和客户词表在设置中分别预览与替换。表头需要 `product_zh` 和 `product_en`，可选 `aliases`、`formulations`、`default_packing`、`region`。内置 839 条有来源的农化名称参考词及常见易混词提示。按导入词表、地区和近段上下文选词，单段参考提示限制为 480 个本地估算 token 和 2,400 个字符。参考词仍待业务审校。[参考词条来源](crates/agrobridge-core/data/README.md)
 - 询盘工作台可搜索与复制本通字幕、核对字段并回到来源。结束后可按需保存纪要，或导出 Excel 台账。已保存的纪要保存在应用数据目录的 SQLite 文件中，内容使用系统凭据库中的密钥加密。草稿复制后由业务员自行发送。
-- 当前源码的「本地 · 双语询盘」模式由 Realtime 持续生成中文字幕，由独立的 `gpt-transcribe` 转写补齐英文核对。询盘字段由 `gpt-5.4-nano` 在单独队列中提取，证据可回到对应片段。数量、单位或语义有疑问时，草稿会请求确认。定稿后检测到数量、型号或否定信号不一致的字幕会带核对提示。英文转写及询盘提取会产生额外 API 用量，项目密钥需要对应的模型及接口权限。
+- 0.4 的「本地 · 双语询盘」模式由 Realtime 持续生成中文字幕，由独立的 `gpt-transcribe` 转写补齐英文核对。询盘字段由 `gpt-5.4-nano` 在单独队列中提取，证据可回到对应片段。数量、单位或语义有疑问时，草稿会请求确认。定稿后检测到数量、型号或否定信号不一致的字幕会带核对提示。英文转写及询盘提取会产生额外 API 用量，项目密钥需要对应的模型及接口权限。
 - Windows 进程模式的「通话提醒」默认关闭。开启后通过 Windows UI Automation 检查已核验的 WhatsApp 窗口，根据可见的中英文接听、拒接和挂断按钮提示来电或通话中。开始翻译仍由业务员点击，提醒覆盖率和误触发率留到实机验收。
 - 本地分句模式每 20 ms 检查一次电平，确认有声后按约 80 ms 边采边发。在自然停顿或 7/12 秒边界提交，上一句出字期间可继续录入下一句。保留最近 15 秒可重放音频，默认最多按实时的 2.5 倍速追帧，可通过 `AGROBRIDGE_REPLAY_SPEED` 设置 1–4 倍。限流提示会参与重连和响应调度。连接满 45 分钟后准备备用连接，在分句边界换线。
 
@@ -53,7 +53,7 @@ node server/team-gateway.mjs serve
 
 以上示例给团队每天 180 分钟、成员每天 60 分钟的音频上传配额，按 UTC 日期累计。发行命令仅在创建或轮换时返回令牌。桌面端设置 `AGROBRIDGE_TEAM_WS=wss://<团队网关域名>/realtime`，重启后在凭据面板输入成员令牌。管理员用 `node server/team-gateway.mjs usage pilot` 查用量，用 `node server/team-gateway.mjs revoke pilot member-1` 撤销令牌。服务端配额库保存成员标识、令牌摘要和计费采样数。两个并发连接用于长通话换线。
 
-部署当前源码时，同时更新网关并转发同一域名下的 HTTPS `POST /inquiry`。该接口只接受活跃成员会话中已完成转写的片段 ID，每个片段可提取一次。已更新的桌面端连接旧网关时，中文字幕仍能显示，缺失的英文转写会标记为待回看。
+部署 0.4 时，同时更新网关并转发同一域名下的 HTTPS `POST /inquiry`。该接口只接受活跃成员会话中已完成转写的片段 ID，每个片段可提取一次。已更新的桌面端连接旧网关时，中文字幕仍能显示，缺失的英文转写会标记为待回看。
 
 ## 开发验证
 

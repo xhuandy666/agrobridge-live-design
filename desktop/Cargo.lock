@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "agrobridge-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "agrobridge-live"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "agrobridge-core",
  "base64 0.22.1",
