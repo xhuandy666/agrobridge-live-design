@@ -86,7 +86,7 @@ export function SettingsSheet({ settings, customer, locked, vocabulary, display,
         </div>
         <div className="row">
           <span className="k">英文核对</span>
-          <span className="value">字幕下显示英文译文</span>
+          <span className="value">在字幕下显示英文转写</span>
           <Switch label="英文核对" checked={display.english} onChange={(english) => onDisplay({ english })} />
         </div>
         <div className="row">

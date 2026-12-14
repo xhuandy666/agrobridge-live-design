@@ -5,6 +5,7 @@ use crate::capture::{AudioFrame, FRAME_SAMPLES, SAMPLE_RATE};
 const WINDOW: usize = SAMPLE_RATE / 50;
 const PRE_ROLL: usize = SAMPLE_RATE * 120 / 1000;
 const NATURAL_PAUSE: usize = SAMPLE_RATE * 300 / 1000;
+const QUIET_PAUSE: usize = SAMPLE_RATE * 220 / 1000;
 const LOW_VALLEY: usize = SAMPLE_RATE * 120 / 1000;
 const MIN_SPEECH: usize = SAMPLE_RATE / 10;
 const SOFT_LIMIT: usize = SAMPLE_RATE * 7;
@@ -40,6 +41,7 @@ struct Active {
     tail: VecDeque<i16>,
     duration: usize,
     silence: usize,
+    quiet: usize,
     valley: usize,
     voiced: usize,
 }
@@ -112,6 +114,7 @@ impl Segmenter {
                 pending: prefix,
                 duration: 0,
                 silence: 0,
+                quiet: 0,
                 valley: 0,
                 voiced: 0,
             });
@@ -142,6 +145,13 @@ impl Segmenter {
         } else {
             active.silence += count;
         }
+        // Accelerate only near-digital silence after sustained speech. A
+        // soft consonant, room tone or short answer keeps the full hangover.
+        active.quiet = if rms <= 0.001 {
+            active.quiet + count
+        } else {
+            0
+        };
         active.valley = if rms < 0.015 {
             active.valley + count
         } else {
@@ -151,7 +161,9 @@ impl Segmenter {
             || (active.duration >= SOFT_LIMIT && active.valley >= LOW_VALLEY)
         {
             self.cut(true, updates);
-        } else if active.silence >= NATURAL_PAUSE {
+        } else if active.silence >= NATURAL_PAUSE
+            || (active.quiet >= QUIET_PAUSE && active.voiced >= SAMPLE_RATE / 2)
+        {
             self.cut(false, updates);
         } else {
             active.queue_audio(updates, false);
@@ -229,13 +241,26 @@ mod tests {
             if head.sequence == 1 && head.overlap == 0 && pcm.len() == FRAME_SAMPLES * 2))
         );
         assert!(!audio.is_empty());
-        assert_eq!(ends(&feed(&mut engine, 0, 300)), [(1, 2800 * 24)]);
+        assert_eq!(ends(&feed(&mut engine, 0, 300)), [(1, 2720 * 24)]);
         assert!(ends(&feed(&mut engine, 1200, 1105)).is_empty());
         let tail = engine.finish();
         assert_eq!(ends(&tail), [(2, engine.cursor())]);
         assert!(
             matches!(&tail[0], SegmentUpdate::Audio { pcm, .. } if pcm.len() < FRAME_SAMPLES * 2)
         );
+    }
+
+    #[test]
+    fn protects_interior_pauses_soft_tails_and_short_answers() {
+        let mut engine = Segmenter::default();
+        feed(&mut engine, 2_000, 800);
+        assert!(ends(&feed(&mut engine, 0, 200)).is_empty());
+        assert!(ends(&feed(&mut engine, 2_000, 300)).is_empty());
+        assert!(ends(&feed(&mut engine, 180, 280)).is_empty());
+        assert_eq!(ends(&feed(&mut engine, 180, 20)), [(1, 1_600 * 24)]);
+        feed(&mut engine, 1_500, 140);
+        assert!(ends(&feed(&mut engine, 0, 260)).is_empty());
+        assert_eq!(ends(&feed(&mut engine, 0, 40)), [(2, 2_040 * 24)]);
     }
 
     #[test]

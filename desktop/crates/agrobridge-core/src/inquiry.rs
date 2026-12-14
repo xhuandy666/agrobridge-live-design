@@ -1,12 +1,12 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::{
     Event, Failure,
@@ -14,13 +14,26 @@ use crate::{
     realtime::{ConnectionSettings, configure_tls, millis},
 };
 
-pub(crate) const SOURCE_MODEL: &str = "gpt-transcribe";
+mod grounding;
+
+pub(crate) fn literal_result(
+    text: &str,
+    span: SourceSpan,
+    tokens: &[Token],
+) -> Option<Vec<InquiryField>> {
+    if grounding::social_only(text) {
+        return Some(Vec::new());
+    }
+    grounding::identifier(text, span, tokens).map(|field| vec![field])
+}
+
+pub(crate) const TRANSCRIPTION: &str = include_str!("../../../shared/input-transcription.json");
 pub(crate) const SOURCE_WAIT: Duration = Duration::from_secs(8);
 const RESPONSE_LIMIT: usize = 48 * 1024;
 const EXTRACT_LIMIT: Duration = Duration::from_secs(7);
 const CONCURRENT: usize = 3;
 const MAX_QUEUED: usize = 12;
-const REQUEST_TEMPLATE: &str = include_str!("../../../shared/inquiry-extraction.json");
+pub(crate) const REQUEST_TEMPLATE: &str = include_str!("../../../shared/inquiry-extraction.json");
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +99,7 @@ pub enum InquiryStatus {
 }
 
 pub(crate) type Completion = (SourceSpan, InquiryStatus, Vec<InquiryField>);
+type TaskResult = Result<(Id, (Completion, Event)), JoinError>;
 
 #[derive(Clone)]
 struct Provider {
@@ -126,7 +140,7 @@ impl Provider {
         })
     }
 
-    async fn candidates(&self, item: &str, transcript: &str) -> Option<Candidates> {
+    async fn response(&self, item: &str, transcript: &str) -> Option<Value> {
         let body = if self.team {
             json!({"itemId": item})
         } else {
@@ -152,7 +166,12 @@ impl Provider {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let response: Value = serde_json::from_slice(&bytes).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+impl Candidates {
+    fn parse(response: &Value) -> Option<Self> {
         if response["status"] != "completed" {
             return None;
         }
@@ -170,7 +189,8 @@ impl Provider {
 pub(crate) struct Extractor {
     provider: Option<Provider>,
     pending: VecDeque<Pending>,
-    pub tasks: JoinSet<Completion>,
+    pub tasks: JoinSet<(Completion, Event)>,
+    active: HashMap<Id, (SourceSpan, AbortHandle)>,
 }
 
 struct Pending {
@@ -187,6 +207,7 @@ impl Extractor {
             provider: Provider::new(connection),
             pending: VecDeque::new(),
             tasks: JoinSet::new(),
+            active: HashMap::new(),
         }
     }
 
@@ -215,6 +236,62 @@ impl Extractor {
 
     pub fn remaining(&self) -> bool {
         !self.pending.is_empty() || !self.tasks.is_empty()
+    }
+
+    pub fn finish_task(
+        &mut self,
+        result: TaskResult,
+        started: Instant,
+        emit: &impl Fn(Event) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        match result {
+            Ok((id, (completion, usage))) => {
+                emit(usage)?;
+                if self.active.remove(&id).is_some() {
+                    publish(completion, started, emit)?;
+                }
+            }
+            Err(error) => {
+                if let Some((span, _)) = self.active.remove(&error.id()) {
+                    publish(
+                        (span, InquiryStatus::ExtractionUnavailable, Vec::new()),
+                        started,
+                        emit,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Completed captions stay valid across a reconnect. Jobs whose audio is
+    // about to be submitted again must not produce late fields or take slots.
+    pub fn invalidate_from(&mut self, sequence: u64) {
+        self.pending.retain(|job| job.span.sequence < sequence);
+        self.active.retain(|_, (span, handle)| {
+            if span.sequence < sequence {
+                return true;
+            }
+            handle.abort();
+            false
+        });
+    }
+
+    pub fn abandon(
+        &mut self,
+        started: Instant,
+        emit: &impl Fn(Event) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        self.tasks.abort_all();
+        for span in self
+            .pending
+            .drain(..)
+            .map(|job| job.span)
+            .chain(self.active.drain().map(|(_, (span, _))| span))
+        {
+            publish((span, InquiryStatus::Overloaded, Vec::new()), started, emit)?;
+        }
+        Ok(())
     }
 
     pub fn dispatch(
@@ -247,20 +324,27 @@ impl Extractor {
                 break;
             };
             let provider = provider.clone();
-            self.tasks.spawn(async move {
-                match provider.candidates(&item, &transcript).await {
-                    Some(candidates) => {
-                        let fields = candidates
-                            .fields
-                            .into_iter()
-                            .take(8)
-                            .filter_map(|candidate| validate(candidate, span, &transcript, &tokens))
-                            .collect();
-                        (span, InquiryStatus::Completed, fields)
-                    }
-                    None => (span, InquiryStatus::ExtractionUnavailable, Vec::new()),
-                }
+            emit(Event::PilotTiming {
+                sequence: span.sequence,
+                revision: span.revision,
+                stage: "inquiryRequest",
+                at_ms: millis(started),
+            })?;
+            let handle = self.tasks.spawn(async move {
+                let response = provider
+                    .response(&item, &transcript)
+                    .await
+                    .unwrap_or(Value::Null);
+                let usage = Event::service_usage("inquiry", &response["usage"]);
+                let (status, candidates) = match Candidates::parse(&response) {
+                    Some(candidates) => (InquiryStatus::Completed, candidates.fields),
+                    None => (InquiryStatus::ExtractionUnavailable, Vec::new()),
+                };
+                let fields = grounding::resolve(candidates, span, &transcript, &tokens);
+                let result = (span, status, fields);
+                (result, usage)
             });
+            self.active.insert(handle.id(), (span, handle));
         }
         Ok(())
     }
@@ -316,7 +400,7 @@ fn amount_shape(amount: &str) -> bool {
     {
         return true;
     }
-    const NUMBER_WORDS: &str = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion lakh lakhs crore crores half quarter point";
+    use grounding::NUMBER_WORDS;
     let words = number_words(amount);
     words.iter().any(|word| {
         NUMBER_WORDS
@@ -389,6 +473,14 @@ fn known_quantity_unit(unit: &str) -> bool {
         unit.as_str(),
         "unit"
             | "units"
+            | "roll"
+            | "rolls"
+            | "reel"
+            | "reels"
+            | "crate"
+            | "crates"
+            | "barrel"
+            | "barrels"
             | "pc"
             | "pcs"
             | "piece"
@@ -397,6 +489,8 @@ fn known_quantity_unit(unit: &str) -> bool {
             | "sets"
             | "bag"
             | "bags"
+            | "sack"
+            | "sacks"
             | "sachet"
             | "sachets"
             | "pack"
@@ -560,6 +654,21 @@ fn validate(
         .iter()
         .any(|word| matches!(*word, "rather" | "versus" | "or" | "unless"));
     let replacement = instead.is_some_and(|at| raw_start + raw.len() <= start + at);
+    let before_value = context[..raw_start - start]
+        .to_ascii_lowercase()
+        .replace('’', "'");
+    let simple_exclusion = before_value
+        .split_whitespace()
+        .any(|word| matches!(word, "never" | "not" | "without" | "no") || word.ends_with("n't"));
+    if polarity == Polarity::Affirmative
+        && simple_exclusion
+        && !alternative
+        && !words
+            .iter()
+            .any(|word| matches!(*word, "and" | "but" | "only" | "instead"))
+    {
+        polarity = Polarity::Negative;
+    }
     if repeated_quote
         || (polarity == Polarity::Affirmative
             && (explicitly_negated || alternative || (instead.is_some() && !replacement)))
@@ -570,14 +679,24 @@ fn validate(
     let question = question || context.contains('?');
     let conditional = conditional || words.iter().any(|word| matches!(*word, "if" | "unless"));
     // Only a source cue can promote a replacement. Conflicting candidates remain reviewable.
-    let correction = correction
-        && (["sorry", "actually", "correction"]
+    let replacement_cue = [
+        "make that",
+        "change that to",
+        "i mean",
+        "correction",
+        "correct that to",
+        "amend that to",
+    ]
+    .iter()
+    .any(|cue| bounded_match(&before_value, cue).is_some());
+    let correction = replacement_cue
+        || replacement
+        || (correction
+            && [
+                "sorry", "actually", "change", "correct", "revise", "instead",
+            ]
             .iter()
-            .any(|word| words.contains(word))
-            || ["i mean", "make that"]
-                .iter()
-                .any(|phrase| lower.contains(phrase))
-            || replacement);
+            .any(|word| words.contains(word)));
     let numeric = matches!(
         kind,
         FieldKind::Quantity | FieldKind::Concentration | FieldKind::Price
@@ -634,6 +753,7 @@ fn validate(
     let measurement_uncertain = match kind {
         FieldKind::Quantity => !known_quantity_unit(&unit),
         FieldKind::Concentration => !known_concentration_unit(&unit),
+        FieldKind::Price => !grounding::has_currency(&raw),
         _ => false,
     };
     let tentative = numeric
@@ -646,8 +766,9 @@ fn validate(
     let uncertain = uncertain
         || missing_unit
         || measurement_uncertain
+        || (numeric && grounding::qualified(kind, &amount.to_ascii_lowercase(), &lower))
         || tentative
-        || (sensitive && low_confidence(text, start, end, tokens));
+        || (sensitive && low_confidence(text, raw_start, raw_start + raw.len(), tokens));
     Some(InquiryField {
         product,
         kind,
@@ -837,5 +958,103 @@ mod tests {
         assert!(!field.uncertain);
         assert_eq!(field.value, "200");
         assert_eq!(field.unit, "g/L");
+    }
+    #[tokio::test]
+    async fn a_finished_task_cannot_publish_after_its_revision_is_invalidated() {
+        use std::cell::RefCell;
+        let connection = ConnectionSettings {
+            model: crate::DEFAULT_MODEL.into(),
+            credential: String::new(),
+            gateway: None,
+        };
+        let mut worker = Extractor::new(&connection);
+        let handle = worker.tasks.spawn(async {
+            (
+                (SPAN, InquiryStatus::Completed, Vec::new()),
+                Event::service_usage("inquiry", &Value::Null),
+            )
+        });
+        worker.active.insert(handle.id(), (SPAN, handle));
+        let completed = worker.tasks.join_next_with_id().await.unwrap();
+        worker.invalidate_from(SPAN.sequence);
+        let events = RefCell::new(Vec::new());
+        worker
+            .finish_task(completed, Instant::now(), &|event| {
+                events.borrow_mut().push(event);
+                Ok(())
+            })
+            .unwrap();
+        let recorded = events.into_inner();
+        assert!(matches!(recorded.as_slice(), [Event::ServiceUsage { .. }]));
+    }
+
+    #[tokio::test]
+    async fn bounded_backlog_and_drain_report_each_unfinished_job_once() {
+        use std::cell::Cell;
+        let settings = ConnectionSettings {
+            model: crate::DEFAULT_MODEL.into(),
+            credential: String::new(),
+            gateway: None,
+        };
+        let mut worker = Extractor::new(&settings);
+        for i in 0..MAX_QUEUED {
+            assert_eq!(
+                worker.enqueue(
+                    i.to_string(),
+                    SourceSpan {
+                        sequence: i as u64,
+                        ..SPAN
+                    },
+                    "Please confirm the quantity.".into(),
+                    Vec::new()
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            worker.enqueue("full".into(), SPAN, "Send our samples.".into(), Vec::new()),
+            Some(InquiryStatus::Overloaded)
+        );
+        let count = Cell::new(0);
+        let sink = |event| {
+            assert!(matches!(
+                event,
+                Event::InquiryFields {
+                    status: InquiryStatus::Overloaded,
+                    ..
+                }
+            ));
+            count.set(count.get() + 1);
+            Ok(())
+        };
+        worker.abandon(Instant::now(), &sink).unwrap();
+        worker.abandon(Instant::now(), &sink).unwrap();
+        assert_eq!(count.get(), MAX_QUEUED);
+    }
+    #[test]
+    fn explicit_codes_are_lossless_including_zeroes_and_original_spans() {
+        for (spoken, expected) in [
+            ("The part number is R X zero six seven.", "RX067"),
+            ("Serial number: ZL-1002", "ZL1002"),
+            ("Our item code is FL eight eight two.", "FL882"),
+        ] {
+            let fields = literal_result(spoken, SPAN, &[]).unwrap();
+            let f = &fields[0];
+            assert_eq!(f.value, expected);
+            let source = f.source.unwrap();
+            assert_eq!(&spoken[source.start_byte..source.end_byte], f.evidence);
+            assert!(f.evidence.contains(&f.raw) && f.uncertain);
+        }
+        for sentence in [
+            "Please ship RX-12 on Friday.",
+            "The quantity is ten cartons.",
+            "The model is LX six or four.",
+            "The batch code is MX21 and the quantity is 50 cases.",
+            "Do not buy model PF-11.",
+            "The product is ice cream.",
+            "The item code is PQ8/17.",
+        ] {
+            assert!(literal_result(sentence, SPAN, &[]).is_none(), "{sentence}");
+        }
     }
 }

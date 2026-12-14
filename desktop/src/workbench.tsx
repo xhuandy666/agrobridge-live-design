@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { desktop, type Summary } from "./desktop";
-import { copyableLine, draftConfirmation, entryId, fieldLabels, isFactual, type Call, type Entry, type Field, type Line } from "./inquiry";
+import { assembleInquiry, copyableLine, draftConfirmation, entryId, fieldLabels, isFactual, type Call, type Entry, type Field, type Line } from "./inquiry";
 import { StreamText } from "./caption";
 import { Icon, Segmented, useFlash } from "./ui";
 import { reducedMotion } from "./motion";
@@ -67,7 +67,7 @@ const StreamLine = memo(function StreamLine({ line, selected, copied, onSelect, 
           {line.startSample !== null && <small>{clock(line.startSample / 24000)}</small>}
         </span>
         <span className="line-text">
-          <span className="zh"><StreamText line={line} animate={false} /></span>
+          <span className="zh"><StreamText line={line} /></span>
           {line.english && <span className="en">{line.english}</span>}
         </span>
       </button>
@@ -118,7 +118,7 @@ function FieldRow({ entry, prior, readOnly, onJump, onCheck }: {
   );
 }
 
-export function Workbench({ lines, entries, selected, select, check, saved, record, call, seconds, copy, report, onClose }: {
+export const Workbench = memo(function Workbench({ lines, entries, selected, select, check, saved, record, call, seconds, copy, report, onClose }: {
   lines: Line[];
   entries: Entry[];
   selected: number | null;
@@ -146,7 +146,12 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
   const copyTimer = useRef(0);
 
   const shownLines = reviewed?.lines ?? lines;
-  const shownEntries = reviewed?.inquiry ?? entries;
+  const shownEntries = useMemo(() => {
+    if (!reviewed) return entries;
+    if (!reviewed.lines.some((line) => line.fields.length)) return reviewed.inquiry;
+    const checked = reviewed.inquiry.filter((entry) => entry.status === "业务员已核对").map(entryId);
+    return assembleInquiry(reviewed.lines, new Set(checked));
+  }, [reviewed, entries]);
   const visibleLines = useMemo(
     () => shownLines.filter((line) => line.finalText
       && `${line.text} ${line.english}`.toLowerCase().includes(query.trim().toLowerCase())),
@@ -167,14 +172,14 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
       return {
         label,
         pending: product?.status === "待确认",
-        fields: product ? sorted.filter((entry) => entry !== product) : sorted,
+        fields: product && sorted.length > 1 && product.status !== "待确认" ? sorted.filter((entry) => entry !== product) : sorted,
       };
     });
   }, [shownEntries]);
 
   const pendingCount = shownEntries.filter((entry) => entry.status === "待确认").length;
   const incomplete = shownLines.filter((line) => line.inquiryStatus && line.inquiryStatus !== "completed").length;
-  const draft = useMemo(() => (shownEntries.length ? draftConfirmation(shownEntries) : ""), [shownEntries]);
+  const draft = useMemo(() => (shownEntries.length ? draftConfirmation(shownEntries, shownLines) : ""), [shownEntries, shownLines]);
 
   const follow = !scrolledUp && selected === null;
   useLayoutEffect(() => {
@@ -349,7 +354,7 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
             <span className="chip">{groups.length} 组</span>
           </div>
           <div className="pins">
-            {incomplete > 0 && <p className="muted pad">{incomplete} 段未生成询盘核对结果，请回看通话。</p>}
+            {incomplete > 0 && <p className="muted pad">{incomplete} 段询盘核对未完成，请回看通话。</p>}
             {!groups.length && <p className="muted pad">已定稿的询盘字段会出现在这里。</p>}
             {groups.map((group) => (
               <div className="pin" key={group.label}>
@@ -442,4 +447,4 @@ export function Workbench({ lines, entries, selected, select, check, saved, reco
       </div>
     </section>
   );
-}
+});

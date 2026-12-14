@@ -1,3 +1,6 @@
+import { labelledIdentifier, subtitleReview } from "./review.ts";
+export { subtitleReview };
+
 export const fieldLabels = {
   product: "品名", ingredient: "成分", concentration: "含量", formulation: "剂型",
   quantity: "数量", packaging: "包装", price: "价格", tradeTerm: "条款",
@@ -45,41 +48,6 @@ export type Line = {
 
 export type LineEvidence = Pick<Line, "revision"> & Partial<Pick<Line, "english" | "fields" | "inquiryStatus">>;
 
-const countWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-const hanCounts = "零一二三四五六七八九十";
-const numericTokens = /\d+(?:(?:[.,]\d+)+)?/g;
-const zhCount = /([一二两三四五六七八九十])(?:个(?:样品|包装)|箱|盒|袋|包|瓶|桶|套|吨|公斤|千克|毫升|升|美元|欧元|英镑)/g;
-const zhNegation = /不是|并非|不要|不需要|不能|不会|不含|没有|没问题|不包括|不适用|排除|除外|无需|不得/;
-const enNegation = /\b(?:no|not|cannot|never|without|except|exclude[ds]?|reject[eds]*)\b|n['’]t\b/i;
-const codeTokens = /\b(?:[A-Z]+[-/]?\d+[A-Z0-9/-]*|[A-Z]{2,8})\b/g;
-
-export function subtitleReview(line: Line) {
-  if (!line.finalText || line.gap) return "";
-  const source = line.english.normalize("NFKC");
-  if (!source) return line.inquiryStatus === "sourceUnavailable" ? "英文转写缺失" : "";
-  const text = line.text.normalize("NFKC");
-  const sourceNumbers = new Set([...source.matchAll(numericTokens)].map(([value]) => value.replaceAll(",", "")));
-  const sourceWords = new Set(source.toLowerCase().match(/[a-z]+/g) ?? []);
-  for (const [value, word] of countWords.entries()) {
-    if (sourceWords.has(word)) sourceNumbers.add(String(value));
-  }
-  const numbers = [...text.matchAll(numericTokens)].map(([value]) => value.replaceAll(",", ""));
-  for (const match of text.matchAll(zhCount)) {
-    const count = match[1];
-    const prior = text[match.index - 1] ?? "";
-    if (!prior || !("零〇一二两三四五六七八九十百千万亿".includes(prior))) {
-      numbers.push(String(count === "两" ? 2 : hanCounts.indexOf(count)));
-    }
-  }
-  const sourceCodes = new Set(source.match(codeTokens));
-  const chineseCodes = text.match(codeTokens) ?? [];
-  if (numbers.some((value) => !sourceNumbers.has(value))
-      || chineseCodes.some((code) => sourceCodes.size > 0 && !sourceCodes.has(code))
-      || zhNegation.test(text) !== enNegation.test(source)
-      || /^\[听不清\][。！!？?…\s]*$/.test(text)) return "译文待核对";
-  return "";
-}
-
 export function copyableLine(line: Line) {
   const review = subtitleReview(line);
   const text = review ? `［${review}］${line.text}` : line.text;
@@ -124,24 +92,46 @@ function productKey(field: Field) {
 
 export function entryId(entry: Entry) {
   const { field, sequence } = entry;
-  return JSON.stringify([sequence, field.kind, productKey(field), field.value, field.evidence, field.polarity]);
+  // New evidence or a withdrawal can invalidate a check made earlier in the call.
+  return JSON.stringify([sequence, field.kind, productKey(field), field.value, field.unit, field.evidence,
+    field.polarity, field.source?.revision, field.question, field.conditional, field.correction, field.uncertain]);
 }
 
 export const isFactual = (field: Field) => Boolean(field.source)
   && (field.polarity ?? "affirmative") === "affirmative" && !field.uncertain && !field.question && !field.conditional;
 
+const correctable = new Set<Field["kind"]>(["quantity", "price", "concentration", "formulation"]);
+
+// A bare noun on a segment boundary can be part of a description. Keep it in
+// the workbench, but require corroboration before quoting it as a product.
+function isolatedName(line: Line, field: Field) {
+  if (field.kind !== "product" || line.fields.length !== 1 || !line.english) return false;
+  const words = (s: string) => s.normalize("NFKC").toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ").trim();
+  const name = words(field.raw);
+  return !!name && name === words(line.english) && !(" " + words(line.text) + " ").includes(" " + name + " ");
+}
+
 export function assembleInquiry(lines: Line[], checked: Set<string>): Entry[] {
   const byProduct = new Map<string, Entry[]>();
+  let previous: Line | undefined;
   for (const line of lines) {
-    if (!line.finalText || line.gap) continue;
-    for (const field of line.fields) {
+    if (!line.finalText || line.gap) { previous = undefined; continue; }
+    const connected = previous && previous.sequence + 1 === line.sequence && previous.endSample !== null
+      && line.startSample !== null && line.startSample - previous.endSample < 24000;
+    const continuedCondition = connected && previous && /\b(?:if|unless) (?:we|you|they|it)(?: have| can| are| is)?[,.… ]*$/i.test(previous.english);
+    const review = line.fields.length ? subtitleReview(line) : "";
+    for (const candidate of line.fields) {
+      const field = review || continuedCondition
+        ? { ...candidate, uncertain: candidate.uncertain || !!review, conditional: candidate.conditional || !!continuedCondition }
+        : candidate;
       if (!fieldLabels[field.kind]) continue;
       const product = productKey(field);
       const key = JSON.stringify([product, field.kind]);
       const fields = byProduct.get(key) ?? [];
       const factual = isFactual(field);
-      let status: Entry["status"] = factual && product ? "已提及" : "待确认";
-      const equivalent = fields.some((entry) => {
+      let status: Entry["status"] = factual && product && !isolatedName(line, field) ? "已提及" : "待确认";
+      const equivalent = fields.find((entry) => {
         const prior = entry.field;
         return prior.value.toLowerCase() === field.value.toLowerCase()
           && prior.unit.toLowerCase() === field.unit.toLowerCase()
@@ -150,13 +140,33 @@ export function assembleInquiry(lines: Line[], checked: Set<string>): Entry[] {
           && prior.polarity === field.polarity
           && (factual || prior.evidence === field.evidence);
       });
-      if (field.correction && product && factual && ["quantity", "price", "concentration", "formulation"].includes(field.kind)) {
+      const withdrawal = field.polarity === "negative" && product && !field.question && !field.conditional;
+      if (withdrawal || (field.correction && correctable.has(field.kind) && (!product || !factual))) {
+        // A withdrawal or incomplete correction can invalidate an earlier
+        // amount even after a salesperson previously checked it.
+        for (const prior of byProduct.values()) {
+          for (const entry of prior) {
+            if (!isFactual(entry.field)) continue;
+            if (!(withdrawal && field.kind === "product") && entry.field.kind !== field.kind) continue;
+            if (withdrawal && field.kind !== "product" && (entry.field.value.toLowerCase() !== field.value.toLowerCase()
+                || entry.field.unit.toLowerCase() !== field.unit.toLowerCase())) continue;
+            if (product ? productKey(entry.field) === product : connected && entry.sequence === previous?.sequence) {
+              entry.field = { ...entry.field, uncertain: true };
+              entry.status = "待确认";
+            }
+          }
+        }
+      }
+      if (field.correction && product && factual && correctable.has(field.kind)) {
         const qualifiers = fields.filter(({ field: prior }) => !isFactual(prior));
         fields.splice(0, fields.length, ...qualifiers);
       } else if (equivalent) {
+        if (field.kind === "product" && status === "已提及" && equivalent.status === "待确认") {
+          Object.assign(equivalent, { sequence: line.sequence, field, status });
+        }
         continue;
       } else if (fields.some(({ field: prior }) => isFactual(prior))
-          && ["quantity", "price", "concentration", "formulation"].includes(field.kind) && factual) {
+          && correctable.has(field.kind) && factual) {
         status = "待确认";
         for (const entry of fields) {
           if (isFactual(entry.field)) entry.status = "待确认";
@@ -165,6 +175,7 @@ export function assembleInquiry(lines: Line[], checked: Set<string>): Entry[] {
       fields.push({ sequence: line.sequence, field, status });
       byProduct.set(key, fields);
     }
+    previous = line;
   }
   return [...byProduct.values()].flat().map((entry) => checked.has(entryId(entry))
     ? { ...entry, status: "业务员已核对" } : entry);
@@ -177,17 +188,38 @@ const englishLabels: Record<Field["kind"], string> = {
   sampleRequest: "sample request",
 };
 
-export function draftConfirmation(entries: Entry[]) {
-  const items = entries.map(({ field, status }) => {
+// For a doubtful name, ask about a literal spelling only when it is present
+// independently in both channels. Never promote a code to a quantity.
+function confirmedSpelling(field: Field, line: Line | undefined) {
+  if (!line || line.gap || !field.source || field.source.sequence !== line.sequence
+      || field.source.revision !== line.revision || !field.evidence || !line.english.includes(field.evidence) || subtitleReview(line)
+      || field.polarity !== "affirmative" || field.conditional || field.question
+      || !["product", "formulation"].includes(field.kind)) return "";
+  const codes = (text: string) => text.match(/(?<![A-Za-z0-9/-])(?:[A-Z]{2,8}|[A-Z]{1,10}[-/]?\d+[A-Z0-9/-]*)(?![A-Za-z0-9/-])/g) ?? [];
+  const identifier = labelledIdentifier(line);
+  if (identifier && identifier.code === field.value) return field.value;
+  const original = new Set(codes(line.english));
+  const translated = new Set(codes(line.text));
+  const names = codes(field.raw).filter((value) => original.has(value) && translated.has(value)
+    && !/^(USD|EUR|GBP|KG|MT|ML|OK|US)$/.test(value));
+  return [...new Set(names)].join(", ");
+}
+
+export function draftConfirmation(entries: Entry[], lines: Line[] = []) {
+  const bySequence = new Map(lines.map((line) => [line.sequence, line]));
+  const spellings = new Set<string>();
+  const items = entries.map(({ sequence, field, status }) => {
     const product = field.product ? ` for ${field.product}` : "";
     const subject = englishLabels[field.kind];
     if (!field.source || field.uncertain) {
+      const spelling = confirmedSpelling(field, bySequence.get(sequence));
+      if (spelling) {
+        for (const name of spelling.split(", ")) spellings.add(name);
+        return "";
+      }
       return `Could you confirm the ${subject}?`;
     }
-    if (field.polarity === "negative" || field.polarity === "ambiguous") {
-      return `Could you clarify this point? We heard “${field.evidence}”`;
-    }
-    if (field.question || field.conditional) {
+    if (field.polarity === "negative" || field.polarity === "ambiguous" || field.question || field.conditional) {
       return `Could you clarify this point? We heard “${field.evidence}”`;
     }
     if (field.kind === "sampleRequest") {
@@ -196,6 +228,10 @@ export function draftConfirmation(entries: Entry[]) {
         : `Could you confirm which products you would like samples for? We heard “${field.evidence}”`;
     }
     if (status === "待确认") {
+      if (field.kind === "product" && field.product && isFactual(field)) return "";
+      if (!field.product && ["port", "tradeTerm", "document"].includes(field.kind)) {
+        return `Could you confirm the ${subject} “${field.raw.replace(/[.!?]$/, "")}”?`;
+      }
       if (!field.product) return `Could you confirm the ${subject} and which product it refers to?`;
       return `Could you confirm the ${subject}${product}?`;
     }
@@ -205,5 +241,6 @@ export function draftConfirmation(entries: Entry[]) {
     }
     return `Please confirm the ${subject}${product}: ${value}.`;
   });
-  return [...new Set(items)].join("\n");
+  if (spellings.size) items.push(`Could you verify the spelling of “${[...spellings].join('”, “')}”?`);
+  return [...new Set(items.filter(Boolean))].join("\n");
 }

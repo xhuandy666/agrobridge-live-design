@@ -1,5 +1,6 @@
-import { useMemo, useRef, type CSSProperties, type RefObject } from "react";
+import { memo, type RefObject } from "react";
 import { subtitleReview, type Field, type Line } from "./inquiry";
+import { identifierHint } from "./review";
 
 const kindGroup: Record<Field["kind"], "product" | "qty" | "trade"> = {
   product: "product",
@@ -17,7 +18,7 @@ const kindGroup: Record<Field["kind"], "product" | "qty" | "trade"> = {
 
 type Run = { kind: "product" | "qty" | "trade" | null; text: string; at: number };
 
-/** 把一行拆成"逐字 + 实体胶囊"：胶囊文本必须与字幕逐字一致（pilot 保证 display 是字幕子串）。 */
+/** 按实际出现的词组高亮，保留原文。 */
 function runs(text: string, fields: Field[]): Run[] {
   const ranges: { start: number; end: number; kind: Run["kind"] }[] = [];
   for (const field of fields) {
@@ -32,10 +33,7 @@ function runs(text: string, fields: Field[]): Run[] {
 
   const out: Run[] = [];
   let cursor = 0;
-  const push = (kind: Run["kind"], value: string, at: number) => {
-    if (kind) out.push({ kind, text: value, at });
-    else Array.from(value).forEach((char, offset) => out.push({ kind: null, text: char, at: at + offset }));
-  };
+  const push = (kind: Run["kind"], text: string, at: number) => out.push({ kind, text, at });
   for (const range of ranges) {
     if (range.start > cursor) push(null, text.slice(cursor, range.start), cursor);
     push(range.kind, text.slice(range.start, range.end), range.start);
@@ -45,64 +43,30 @@ function runs(text: string, fields: Field[]): Run[] {
   return out;
 }
 
-/** 字幕正文：逐字淡入，实体以胶囊出现；延迟量按字符位置固定，重复渲染不会重播。 */
-export function StreamText({ line, animate = true }: { line: Line; animate?: boolean }) {
-  const identity = `${line.sequence}:${line.revision}`;
-  const seen = useRef(new Map<string, number>());
-  const delays = useRef(new Map<string, number>());
-  const capsuleDelays = useRef(new Map<string, number>());
-  const cells = useMemo(() => runs(line.text, line.fields), [line.text, line.fields]);
+// Keep the live prefix legible from the first frame. Only highlighted
+// ranges need elements. All other characters share a plain text node.
+export const StreamText = memo(function StreamText({ line }: { line: Line }) {
   const review = subtitleReview(line);
-  let capsule = 0;
-
+  const code = review && identifierHint(line);
+  const ranges = line.fields.length > 0 && !review ? runs(line.text, line.fields) : null;
   return (
     <>
-      {review && <span className="caption-review">［{review}］</span>}
-      {cells.map((cell) => {
-        const key = `${identity}:${cell.at}`;
-        const first = seen.current.get(key) ?? 0;
-        seen.current.set(key, first + 1);
-        if (!delays.current.has(key)) delays.current.set(key, Math.min(first, 14) * 18);
-        if (cell.kind) {
-          const order = `${identity}:e${capsule++}`;
-          if (!capsuleDelays.current.has(order)) capsuleDelays.current.set(order, Math.min(capsule, 12) * 45);
-          return (
-            <span
-              className="ent"
-              data-kind={cell.kind}
-              key={key}
-              style={{ "--d": `${animate ? capsuleDelays.current.get(order) : 0}ms` } as CSSProperties}
-            >
-              {cell.text}
-            </span>
-          );
-        }
-        return (
-          <span
-            className={animate ? "ch in" : "ch"}
-            key={key}
-            style={animate ? { animationDelay: `${delays.current.get(key)}ms` } : undefined}
-          >
-            {cell.text}
-          </span>
-        );
-      })}
+      {review && <span className="caption-review">［{code ? `编号待核对 · 英文候选 ${code}` : review}］</span>}
+      {ranges ? ranges.map((part) => part.kind
+        ? <span key={part.at} className="ent" data-kind={part.kind}>{part.text}</span>
+        : part.text) : line.text}
     </>
   );
-}
+});
 
-export function Caption({ lines, shown, size, english, placeholder, innerRef }: {
-  lines: Line[];
-  shown: number | null;
+export const Caption = memo(function Caption({ current, previous, size, english, placeholder, innerRef }: {
+  current?: Line;
+  previous?: Line;
   size: "small" | "normal" | "large";
   english: boolean;
   placeholder: string;
   innerRef: RefObject<HTMLDivElement | null>;
 }) {
-  const ready = lines.filter((line) => line.text);
-  const index = shown === null ? ready.length - 1 : ready.findIndex((line) => line.sequence === shown);
-  const current = ready[index];
-  const previous = ready[index - 1];
   return (
     <div className="caption" data-size={size} data-english={english} data-tauri-drag-region="deep">
       <div className="caption-inner" ref={innerRef}>
@@ -124,4 +88,4 @@ export function Caption({ lines, shown, size, english, placeholder, innerRef }: 
       </div>
     </div>
   );
-}
+});

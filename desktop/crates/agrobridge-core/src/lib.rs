@@ -79,6 +79,10 @@ pub enum Failure {
     Translation,
     #[error("翻译响应超时，请检查网络后重试。")]
     ResponseTimeout,
+    #[error("语音连接写入超时，请检查网络。")]
+    WriteTimeout,
+    #[error("音频片段确认超时，请检查网络。")]
+    CommitTimeout,
     #[error("字幕窗口已断开。")]
     WindowClosed,
 }
@@ -97,6 +101,7 @@ pub enum Event {
     Audio {
         level: f32,
         sent_samples: u64,
+        sent_packets: u64,
     },
     Stopping,
     Requested {
@@ -104,6 +109,19 @@ pub enum Event {
         at_ms: u64,
         vad_start_ms: Option<u64>,
         vad_end_ms: Option<u64>,
+    },
+    PilotTiming {
+        sequence: u64,
+        revision: u32,
+        stage: &'static str,
+        at_ms: u64,
+    },
+    ServiceUsage {
+        service: &'static str,
+        input: Option<u64>,
+        output: Option<u64>,
+        cached: u64,
+        seconds: Option<f64>,
     },
     Caption {
         sequence: u64,
@@ -160,6 +178,10 @@ pub enum Event {
     TransportRtt {
         millis: u64,
     },
+    TransportIssue {
+        code: Failure,
+        at_ms: u64,
+    },
     Usage {
         input: u64,
         output: u64,
@@ -183,4 +205,19 @@ pub enum Event {
         code: Failure,
         message: String,
     },
+}
+
+impl Event {
+    // Never forward raw provider payloads to diagnostics.
+    pub(crate) fn service_usage(service: &'static str, usage: &serde_json::Value) -> Self {
+        Self::ServiceUsage {
+            service,
+            input: usage["input_tokens"].as_u64(),
+            output: usage["output_tokens"].as_u64(),
+            cached: usage["input_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0),
+            seconds: usage["seconds"].as_f64(),
+        }
+    }
 }

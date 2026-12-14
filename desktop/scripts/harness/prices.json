@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-14",
+  "gpt-realtime-2.1-mini": {
+    "url": "https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini",
+    "text": {"input": 0.60, "cached": 0.06, "output": 2.40},
+    "audio": {"input": 10, "cached": 0.30, "output": 20}
+  },
+  "gpt-transcribe": {
+    "url": "https://developers.openai.com/api/docs/models/gpt-transcribe",
+    "minute": 0.0045
+  },
+  "gpt-5.4-nano": {
+    "url": "https://developers.openai.com/api/docs/models/gpt-5.4-nano",
+    "input": 0.20, "cached": 0.02, "output": 1.25
+  }
+}

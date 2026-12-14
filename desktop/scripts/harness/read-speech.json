@@ -1,0 +1,29 @@
+{
+  "name": "LibriSpeech test-clean extrapolation, 20 readers",
+  "source": "https://www.openslr.org/12/",
+  "attribution": "LibriSpeech ASR corpus, Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur. CC BY 4.0. Selected, trimmed, resampled and concatenated for regression testing.",
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "seed": 118271,
+  "cases": [
+    {"id":"260-123288-0009","checks":[["meaning","云"],["meaning","海|洋"],["meaning","好像|似乎|仿佛|看起来|如同|好似|像是"]]},
+    {"id":"4446-2275-0034","checks":[["conditional","如果|若|愿意|想的话|要是|假如"],["question","吗|[?？]|何时|什么时候|几时"]]},
+    {"id":"3729-6852-0019","checks":[["conditional","要是|如果|若|好.*就|好.*话"],["meaning","咖啡"]]},
+    {"id":"4970-29095-0035","checks":[["conditional","如果|假如|倘若|若|要是"],["meaning","钱|财|资产|富|遗产"],["meaning","无用|无意义|虚度|无所事事|没用|无聊|碌碌|毫无|浪费"]]},
+    {"id":"6829-68769-0007","checks":[["meaning","怀疑|不确定|很难|恐怕|能否|是否"],["meaning","安排|协议|约定|计划"]]},
+    {"id":"237-134493-0013","checks":[["negation","不|避|没|免"],["meaning","看|视|目光|眼"]]},
+    {"id":"61-70968-0044","checks":[["negation","不安全|危险|不.*安全|不.*平安|风险"],["meaning","留|待|呆|住|停|这里"]]},
+    {"id":"8455-210777-0026","checks":[["negation","不|未|没|无法"],["meaning","死|亡"]]},
+    {"id":"2830-3980-0015","checks":[["negation","不够|不足|不.*足够|不.*够|还差"],["meaning","知识|学问|学识|知道"]]},
+    {"id":"5142-36377-0020","checks":[["negation","从未|从没|没有|不曾|没.*过"],["meaning","家人|家庭|家族|一家|家宴|聚会"]]},
+    {"id":"7176-92135-0041","checks":[["quantity","三|3"],["meaning","茶"]]},
+    {"id":"8463-294828-0037","checks":[["quantity","五十万|50万|500,?000"],["quantity","三|3"],["meaning","欢呼|喝彩|叫好|万岁"]]},
+    {"id":"1089-134686-0004","checks":[["quantity","十|10"],["meaning","晚安|晚上好|好梦"]]},
+    {"id":"1580-141084-0021","checks":[["quantity","三|3"],["meaning","金字塔|锥|角锥"],["meaning","泥|粘土|黏土|黏性|软土"]]},
+    {"id":"2300-131720-0041","checks":[["quantity","两|2|二"],["unit","瓶"],["meaning","液|流体"]]},
+    {"id":"2094-142345-0007","checks":[["meaning","历史|过去|来历|背景"],["meaning","清楚|明白|明显|明了|清晰|一目了然|明朗|简单"]]},
+    {"id":"1995-1826-0025","checks":[["meaning","告诉|跟我说|对我说|讲给|说给"],["question","[?？]|吗|能不能|会不会"]]},
+    {"id":"8555-292519-0010","checks":[["meaning","舞"],["meaning","时[光间]|岁月|年代"]]},
+    {"id":"5683-32865-0017","checks":[["meaning","说|谈|讲"],["meaning","眼|目光"],["meaning","愤|生气|恼|怒|气冲冲"]]},
+    {"id":"3575-170457-0056","checks":[["meaning","怀疑|疑问|不确定|是否|不相信|不认为|能否"],["meaning","自己|自己养活|自力更生|自食其力|自立|糊口|谋生"]]}
+  ]
+}

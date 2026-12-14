@@ -1,0 +1,29 @@
+{
+  "model": "gpt-transcribe",
+  "language": "en",
+  "prompt": "English business phone call about product specifications, agriculture, packaging and shipping. Names, grade codes, units and prices may be spelled out. Keep questions, corrections and negations verbatim.",
+  "keywords": [
+    "agrochemical",
+    "active ingredient",
+    "formulation",
+    "pesticide",
+    "herbicide",
+    "insecticide",
+    "fertilizer",
+    "surfactant",
+    "adjuvant",
+    "concentrate",
+    "suspension",
+    "granules",
+    "emulsion",
+    "binder",
+    "dispersant",
+    "wetting agent",
+    "emulsifier",
+    "solvent",
+    "ionic",
+    "anionic",
+    "cationic",
+    "non-ionic"
+  ]
+}

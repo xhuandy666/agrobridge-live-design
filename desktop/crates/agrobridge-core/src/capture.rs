@@ -38,14 +38,14 @@ pub fn whatsapp_bounds() -> Option<[i32; 4]> {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 struct RateConverter {
     rate: usize,
     remaining: usize,
     sum: i64,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 impl RateConverter {
     fn new(rate: usize) -> Self {
         Self {
@@ -514,6 +514,34 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_conversion_preserves_voice_band_level_and_sample_clock() {
+        for rate in [44_100, 48_000] {
+            for hz in [1_000, 3_400] {
+                let mut converter = RateConverter::new(rate);
+                let mut pcm = Vec::new();
+                let mut energy = 0.0;
+                for i in 0..rate * 3 {
+                    let phase = std::f64::consts::TAU * hz as f64 * i as f64 / rate as f64;
+                    let amplitude = (phase.sin() * 12000.0) as i16;
+                    energy += f64::from(amplitude).powi(2);
+                    converter.push(amplitude, &mut pcm);
+                }
+                assert_eq!(pcm.len(), 3 * SAMPLE_RATE * 2);
+                let converted = pcm
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|bytes| f64::from(i16::from_le_bytes(*bytes)).powi(2))
+                    .sum::<f64>();
+                let relative_db =
+                    10.0 * (converted * rate as f64 / (energy * SAMPLE_RATE as f64)).log10();
+                println!("input_hz={rate} tone_hz={hz} gain_db={relative_db:.3}");
+                assert!(relative_db.abs() < 0.6);
+            }
+        }
+    }
 
     #[test]
     fn keeps_pcm_order_and_the_partial_tail() {

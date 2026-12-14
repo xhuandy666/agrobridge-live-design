@@ -9,7 +9,7 @@ const FRAME_LIMIT = 64 * 1024;
 const AUDIO_LIMIT = 24_000 * 2;
 const AUDIO_PER_MINUTE = 24_000 * 60;
 const MAX_WIRE_QUEUE = 512 * 1024;
-const SOURCE_MODEL = "gpt-transcribe";
+const transcription = JSON.parse(readFileSync(new URL("../shared/input-transcription.json", import.meta.url), "utf8"));
 const MAX_INQUIRY_REPLY = 48 * 1024;
 const INQUIRY_TTL = 15_000;
 const requestTemplate = JSON.parse(readFileSync(new URL("../shared/inquiry-extraction.json", import.meta.url), "utf8"));
@@ -264,9 +264,9 @@ export function attachGateway(http, accounts, connectUpstream, extractInquiry) {
             outgoing = { type: event.type, session: { type: "realtime", output_modalities: ["text"],
               instructions: String(session.instructions ?? "").slice(0, 8000),
               audio: { input: { format: input.format, turn_detection: input.turn_detection } } } };
-            if (extractInquiry && input.turn_detection === null && input.transcription?.model === SOURCE_MODEL) {
+            if (extractInquiry && input.turn_detection === null && input.transcription?.model === transcription.model) {
               sourceEnabled = true;
-              outgoing.session.audio.input.transcription = { model: SOURCE_MODEL };
+              outgoing.session.audio.input.transcription = transcription;
               outgoing.session.include = ["item.input_audio_transcription.logprobs"];
             }
             break;

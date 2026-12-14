@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
-use tokio::{sync::mpsc, task::JoinSet, time::MissedTickBehavior};
+use serde_json::json;
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::capture::{AudioFrame, FRAME_SAMPLES, SAMPLE_RATE};
-use crate::dialogue::{PILOT_INSTRUCTIONS, translated_subtitle, trim_chinese_overlap};
+use crate::dialogue::{
+    PILOT_INSTRUCTIONS, final_subtitle, translated_subtitle, trim_chinese_overlap,
+};
 use crate::inquiry::{self, Extractor, InquiryStatus, SOURCE_WAIT, SourceSpan};
 use crate::pilot_link::{Command, Link, LinkEvent};
 use crate::realtime::{
@@ -28,6 +30,7 @@ const MAX_PENDING: usize = 32;
 #[derive(Debug)]
 enum Submitted {
     Unsent,
+    Queued,
     Waiting(Instant),
     Committed(String),
 }
@@ -39,6 +42,17 @@ struct Job {
     sent: usize,
     revision: u32,
     submitted: Submitted,
+}
+
+impl Job {
+    fn timing(&self, stage: &'static str, started: Instant) -> Event {
+        Event::PilotTiming {
+            sequence: self.head.sequence,
+            revision: self.revision,
+            stage,
+            at_ms: millis(started),
+        }
+    }
 }
 
 struct ResponseInFlight {
@@ -103,6 +117,7 @@ struct PendingDelete {
 
 #[derive(Default)]
 struct HistoryCleanup {
+    keep_last: usize,
     finished: VecDeque<String>,
     pending: Option<PendingDelete>,
     attempt: u64,
@@ -157,7 +172,7 @@ impl HistoryCleanup {
         if self.finished.len() > 32 {
             return Err(Failure::Translation);
         }
-        if self.finished.len() <= 2
+        if self.finished.len() <= self.keep_last
             || self.pending.is_some()
             || self.try_at.is_some_and(|at| now < at)
         {
@@ -193,6 +208,8 @@ struct PendingSource {
 
 #[derive(Default)]
 struct Protocol {
+    direct: bool,
+    rtt_ms: u64,
     writing: Option<u64>,
     acknowledgements: VecDeque<u64>,
     seen_items: VecDeque<String>,
@@ -203,11 +220,42 @@ struct Protocol {
     limits: Limits,
 }
 
+impl Protocol {
+    fn new(connection: &ConnectionSettings) -> Self {
+        let direct = connection.gateway.is_none();
+        Self {
+            direct,
+            cleanup: HistoryCleanup {
+                keep_last: if direct { 0 } else { 2 },
+                ..HistoryCleanup::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    // On the direct, client-committed connection our responses never append
+    // to conversation history. The sole outstanding input is therefore
+    // unambiguous once all previous deletions have been acknowledged.
+    fn sole_input(&self, job: &Job) -> bool {
+        self.direct
+            && matches!(job.submitted, Submitted::Queued | Submitted::Waiting(_))
+            && self.cleanup.finished.is_empty()
+            && self.cleanup.pending.is_none()
+            && self.acknowledgements.len() == 1
+            && self.acknowledgements.front() == Some(&job.head.sequence)
+    }
+
+    fn commit_overdue(&self, job: &Job, now: Instant) -> bool {
+        let allowance = Duration::from_millis(self.rtt_ms.saturating_mul(2).saturating_add(1000))
+            .clamp(COMMIT_LIMIT, Duration::from_secs(9));
+        matches!(job.submitted, Submitted::Waiting(at) if now.saturating_duration_since(at) > allowance)
+    }
+}
+
 #[derive(Default)]
 struct Captions {
-    context: VecDeque<String>,
     previous_chinese: String,
-    latest_source: Option<(u64, String)>,
+    recent: BTreeMap<u64, (u64, String)>,
 }
 
 #[derive(Default)]
@@ -372,7 +420,7 @@ pub(crate) async fn stream_pilot(
     emit: &impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let mut current = Some(Link::new(socket, connected_model));
-    let mut protocol = Protocol::default();
+    let mut protocol = Protocol::new(&settings);
     let mut backup = None;
     let mut connecting = JoinSet::<Result<Link, ConnectError>>::new();
     let mut queue = PilotQueue::default();
@@ -386,18 +434,21 @@ pub(crate) async fn stream_pilot(
     let mut retries = 0u32;
     let mut account_pause = None::<Instant>;
     let mut sent_samples = 0u64;
-    let mut level = 0.0;
+    let mut sent_packets = 0;
     let mut last_queue = None;
     let replay_speed = std::env::var("AGROBRIDGE_REPLAY_SPEED")
         .ok()
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| (1.0..=4.0).contains(value))
         .unwrap_or(2.5);
-    let mut tick = tokio::time::interval(Duration::from_millis(10));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
     loop {
         let mut failure = None;
+        let now = Instant::now();
+        let wake = protocol
+            .pacer
+            .next
+            .filter(|&deadline| deadline > now && queue.buffered_ms() > 0)
+            .unwrap_or(now + Duration::from_millis(100));
         tokio::select! {
             _ = end.cancelled(), if closing.is_none() => {
                 closing = Some(Instant::now());
@@ -407,12 +458,13 @@ pub(crate) async fn stream_pilot(
             incoming = frames.recv(), if !capture_ended => {
                 if let Some(frame) = incoming {
                     if frame.first_sample != segmenter.cursor() { return Err(Failure::Capture); }
-                    level = frame.level;
+                    let level = frame.level;
                     queue.extend(segmenter.push(frame));
-                    emit(Event::Audio { level, sent_samples })?;
+                    emit(Event::Audio { level, sent_samples, sent_packets })?;
                 } else if closing.is_some() {
                     capture_ended = true;
                     queue.extend(segmenter.finish());
+                    emit(Event::Audio { level: 0.0, sent_samples, sent_packets })?;
                 } else {
                     return Err(Failure::Capture);
                 }
@@ -421,9 +473,28 @@ pub(crate) async fn stream_pilot(
                 match incoming {
                     Some(LinkEvent::AudioWritten(samples)) => {
                         sent_samples += samples;
-                        emit(Event::Audio { level, sent_samples })?;
+                        sent_packets += 1;
+                        // While capture is active, the next level update will
+                        // carry both counters. Flush every trailing write at stop.
+                        if capture_ended {
+                            emit(Event::Audio { level: 0.0, sent_samples, sent_packets })?;
+                        }
                     }
-                    Some(LinkEvent::Rtt(millis)) => emit(Event::TransportRtt { millis })?,
+                    Some(LinkEvent::CommitWritten { sequence, written }) => {
+                        if let Some(job) = queue.jobs.iter_mut().find(|job| job.head.sequence == sequence) {
+                            if matches!(job.submitted, Submitted::Queued) {
+                                job.submitted = Submitted::Waiting(written);
+                            }
+                            emit(Event::PilotTiming {
+                                sequence, revision: job.revision, stage: "commitWritten",
+                                at_ms: written.saturating_duration_since(started).as_millis() as u64,
+                            })?;
+                        }
+                    }
+                    Some(LinkEvent::Rtt(millis)) => {
+                        protocol.rtt_ms = millis;
+                        emit(Event::TransportRtt { millis })?;
+                    }
                     Some(LinkEvent::Provider(event)) => {
                         failure = handle_event(event, &mut protocol, &mut queue, &mut captions, &mut extractor, started, emit)?;
                     }
@@ -466,10 +537,10 @@ pub(crate) async fn stream_pilot(
                     }
                 }
             }
-            Some(Ok(completion)) = extractor.tasks.join_next(), if !extractor.tasks.is_empty() => {
-                inquiry::publish(completion, started, emit)?;
+            Some(result) = extractor.tasks.join_next_with_id(), if !extractor.tasks.is_empty() => {
+                extractor.finish_task(result, started, emit)?;
             }
-            _ = tick.tick() => {}
+            _ = tokio::time::sleep_until(wake.into()) => {}
         }
 
         let now = Instant::now();
@@ -488,6 +559,14 @@ pub(crate) async fn stream_pilot(
         }
         protocol.sources.retain(|_, source| now < source.deadline);
         if closing.is_some_and(|at| now.duration_since(at) >= DRAIN_LIMIT) {
+            for source in protocol.sources.values() {
+                inquiry::publish(
+                    (source.span, InquiryStatus::SourceUnavailable, Vec::new()),
+                    started,
+                    emit,
+                )?;
+            }
+            extractor.abandon(started, emit)?;
             while let Some(job) = queue.jobs.pop_front() {
                 queue.discard(job, cursor);
             }
@@ -506,8 +585,19 @@ pub(crate) async fn stream_pilot(
         if queue.expire(cursor, current.is_some()) && failure.is_none() {
             failure = Some((Failure::ResponseTimeout, None));
         }
-        if failure.is_none() && (protocol.active.as_ref().is_some_and(|active| now.duration_since(active.requested) > RESPONSE_LIMIT)
-            || queue.jobs.iter().any(|job| matches!(job.submitted, Submitted::Waiting(at) if now.duration_since(at) > COMMIT_LIMIT)))
+        if failure.is_none()
+            && queue
+                .jobs
+                .iter()
+                .any(|job| protocol.commit_overdue(job, now))
+        {
+            failure = Some((Failure::CommitTimeout, None));
+        }
+        if failure.is_none()
+            && protocol
+                .active
+                .as_ref()
+                .is_some_and(|active| now.duration_since(active.requested) > RESPONSE_LIMIT)
         {
             failure = Some((Failure::ResponseTimeout, None));
         }
@@ -537,18 +627,30 @@ pub(crate) async fn stream_pilot(
             if terminal(&error) {
                 return Err(error);
             }
+            emit(Event::TransportIssue {
+                code: error.clone(),
+                at_ms: millis(started),
+            })?;
             current = None;
             retries = retries.saturating_add(1);
             next_connection = future_retry(retries, &error, hint, protocol.limits.until(now));
             if matches!(error, Failure::RateLimit) {
                 account_pause = Some(next_connection);
             }
-            queue.replay_after_disconnect(cursor);
+            disconnect(
+                &mut protocol,
+                &mut queue,
+                &mut extractor,
+                &mut captions,
+                cursor,
+                started,
+                emit,
+            )?;
             emit(Event::Recovery {
                 queued_ms: queue.buffered_ms(),
                 switching: false,
             })?;
-            protocol = Protocol::default();
+            protocol = Protocol::new(&settings);
             rotation_boundary = None;
         }
 
@@ -561,7 +663,7 @@ pub(crate) async fn stream_pilot(
         {
             let model = link.model.clone();
             current = Some(link);
-            protocol = Protocol::default();
+            protocol = Protocol::new(&settings);
             rotation_boundary = None;
             account_pause = None;
             emit(Event::Restored { model })?;
@@ -572,6 +674,7 @@ pub(crate) async fn stream_pilot(
             .as_ref()
             .is_some_and(|link| now.duration_since(link.opened_at) >= PRECONNECT);
         if (current.is_none() || rotating)
+            && !(capture_ended && queue.jobs.is_empty())
             && backup.is_none()
             && connecting.is_empty()
             && now >= next_connection
@@ -605,12 +708,24 @@ pub(crate) async fn stream_pilot(
                 if terminal(&error) {
                     return Err(error);
                 }
+                emit(Event::TransportIssue {
+                    code: error.clone(),
+                    at_ms: millis(started),
+                })?;
                 retries = retries.saturating_add(1);
                 next_connection = future_retry(retries, &error, None, protocol.limits.until(now));
                 current = None;
-                protocol = Protocol::default();
+                disconnect(
+                    &mut protocol,
+                    &mut queue,
+                    &mut extractor,
+                    &mut captions,
+                    cursor,
+                    started,
+                    emit,
+                )?;
+                protocol = Protocol::new(&settings);
                 rotation_boundary = None;
-                queue.replay_after_disconnect(cursor);
                 emit(Event::Recovery {
                     queued_ms: queue.buffered_ms(),
                     switching: false,
@@ -626,6 +741,33 @@ pub(crate) async fn stream_pilot(
             })?;
         }
     }
+}
+
+fn disconnect(
+    protocol: &mut Protocol,
+    queue: &mut PilotQueue,
+    extractor: &mut Extractor,
+    captions: &mut Captions,
+    cursor: u64,
+    started: Instant,
+    emit: &impl Fn(Event) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let first_pending = queue.jobs.front().map(|job| job.head.sequence);
+    if let Some(sequence) = first_pending {
+        extractor.invalidate_from(sequence);
+        captions.recent.retain(|seq, _| *seq < sequence);
+    }
+    for source in protocol.sources.values() {
+        if first_pending.is_none_or(|sequence| source.span.sequence < sequence) {
+            inquiry::publish(
+                (source.span, InquiryStatus::SourceUnavailable, Vec::new()),
+                started,
+                emit,
+            )?;
+        }
+    }
+    queue.replay_after_disconnect(cursor);
+    Ok(())
 }
 
 async fn link_event(link: &mut Option<Link>) -> Option<LinkEvent> {
@@ -645,26 +787,26 @@ fn drive_link(
     draining: bool,
     emit: &impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
+    send_audio(
+        link,
+        protocol,
+        queue,
+        now,
+        replay_speed,
+        draining,
+        started,
+        emit,
+    )?;
     // Responses and audio are independent. A committed item can generate
     // while subsequent packets continue to enter the server input buffer.
     if protocol.active.is_none()
         && protocol.limits.until(now).is_none()
         && let Some(job) = queue.jobs.front()
-        && let Submitted::Committed(id) = &job.submitted
+        && (matches!(job.submitted, Submitted::Committed(_)) || protocol.sole_input(job))
     {
-        let history = captions
-            .context
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let prior_source = captions.context(job);
         let (version, guidance, entries, characters, tokens) = {
             let vocabulary = settings.read().map_err(|_| Failure::Configuration)?;
-            let prior_source = captions
-                .latest_source
-                .as_ref()
-                .filter(|(sequence, _)| *sequence < job.head.sequence)
-                .map_or("", |(_, source)| source.as_str());
             let (guidance, entries, characters, tokens) = vocabulary.guidance(prior_source);
             (
                 vocabulary.version.clone(),
@@ -675,20 +817,29 @@ fn drive_link(
             )
         };
         let sequence = job.head.sequence;
-        let instructions = format!(
-            "{PILOT_INSTRUCTIONS}\n{guidance}\nOverlap samples: {}.\nReference subtitles only:\n{history}",
-            job.head.overlap
-        );
-        if link.enqueue(Command::Control(json!({
+        let mut instructions = format!("{PILOT_INSTRUCTIONS}\n{guidance}");
+        if !prior_source.is_empty() {
+            instructions.push_str("Previous turn (unverified): ");
+            instructions.push_str(&json!(prior_source).to_string());
+        }
+        if job.head.overlap > 0 {
+            instructions.push_str(
+                "\nThe start may repeat the previous fragment. Preserve explicit corrections.",
+            );
+        }
+        let mut request = json!({
             "type": "response.create",
             "response": {
                 "conversation": "none",
                 "metadata": {"sequence": sequence.to_string()},
                 "output_modalities": ["text"],
-                "input": [{"type": "item_reference", "id": id}],
                 "instructions": instructions
             }
-        })))? {
+        });
+        if let Submitted::Committed(id) = &job.submitted {
+            request["response"]["input"] = json!([{"type": "item_reference", "id": id}]);
+        }
+        if link.enqueue(Command::Control(request))? {
             protocol.active = Some(ResponseInFlight {
                 sequence,
                 id: None,
@@ -710,41 +861,55 @@ fn drive_link(
         }
     }
 
-    let recovering_backlog = queue.buffered_ms() >= 120;
-    if (!draining || protocol.writing.is_some())
-        && let Some(job) = queue
-            .jobs
-            .iter_mut()
-            .find(|job| matches!(job.submitted, Submitted::Unsent))
-        && let Some(pcm) = &job.replay
-    {
-        let sequence = job.head.sequence;
-        if protocol.writing.is_some_and(|writing| writing != sequence) {
-            return Err(Failure::Translation);
-        }
-        if pcm.len() == job.sent && job.end.is_some() {
-            if link.enqueue(Command::Control(
-                json!({"type": "input_audio_buffer.commit"}),
-            ))? {
-                job.submitted = Submitted::Waiting(now);
-                protocol.acknowledgements.push_back(sequence);
-                protocol.writing = None;
-            }
-        } else if pcm.len() > job.sent && protocol.pacer.ready(now) {
-            let end = (job.sent + FRAME_SAMPLES * 2).min(pcm.len());
-            if link.enqueue(Command::Audio(pcm[job.sent..end].to_vec()))? {
-                let speed = if recovering_backlog {
-                    replay_speed
-                } else {
-                    1.0
-                };
-                protocol.pacer.sent(now, end - job.sent, speed);
-                job.sent = end;
-                protocol.writing = Some(sequence);
-            }
+    protocol.cleanup.advance(link, &protocol.sources, now)
+}
+
+// Live frames are already clocked by capture. Pace only the maximum catch-up
+// rate, including replayed audio and the initial pre-roll. Never delay commit
+// behind a full frame timer once the tail is in the ordered writer queue.
+#[allow(clippy::too_many_arguments)]
+fn send_audio(
+    link: &Link,
+    protocol: &mut Protocol,
+    queue: &mut PilotQueue,
+    now: Instant,
+    replay_speed: f64,
+    draining: bool,
+    started: Instant,
+    emit: &impl Fn(Event) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    if draining && protocol.writing.is_none() {
+        return Ok(());
+    }
+    let Some(job) = queue
+        .jobs
+        .iter_mut()
+        .find(|job| matches!(job.submitted, Submitted::Unsent))
+    else {
+        return Ok(());
+    };
+    let Some(pcm) = &job.replay else {
+        return Ok(());
+    };
+    let sequence = job.head.sequence;
+    if protocol.writing.is_some_and(|writing| writing != sequence) {
+        return Err(Failure::Translation);
+    }
+    if job.sent < pcm.len() && protocol.pacer.ready(now) {
+        let end = (job.sent + FRAME_SAMPLES * 2).min(pcm.len());
+        if link.enqueue(Command::Audio(pcm[job.sent..end].to_vec()))? {
+            protocol.pacer.sent(now, end - job.sent, replay_speed);
+            job.sent = end;
+            protocol.writing = Some(sequence);
         }
     }
-    protocol.cleanup.advance(link, &protocol.sources, now)
+    if job.sent == pcm.len() && job.end.is_some() && link.enqueue(Command::Commit(sequence))? {
+        job.submitted = Submitted::Queued;
+        protocol.acknowledgements.push_back(sequence);
+        protocol.writing = None;
+        emit(job.timing("commitQueued", started))?;
+    }
+    Ok(())
 }
 
 type Recovery = Option<(Failure, Option<Duration>)>;
@@ -788,12 +953,15 @@ fn handle_event(
                 },
             );
             job.submitted = Submitted::Committed(item_id);
+            emit(job.timing("commitAccepted", started))?;
         }
         ServerEvent::Transcribed {
             item_id,
             transcript,
             logprobs,
+            usage,
         } => {
+            emit(Event::service_usage("transcription", &usage))?;
             if let Some(source) = protocol.sources.remove(&item_id) {
                 let span = source.span;
                 if transcript.trim().is_empty() || transcript.len() > 4_096 {
@@ -810,16 +978,11 @@ fn handle_event(
                     text: transcript.clone(),
                     at_ms: millis(started),
                 })?;
-                if captions
-                    .latest_source
-                    .as_ref()
-                    .is_none_or(|(sequence, _)| *sequence <= span.sequence)
-                {
-                    captions.latest_source = Some((span.sequence, transcript.clone()));
-                }
-                if let Some(status) =
-                    extractor.enqueue(item_id, span, transcript, logprobs.unwrap_or_default())
-                {
+                captions.remember_source(span, &transcript);
+                let tokens = logprobs.unwrap_or_default();
+                if let Some(fields) = inquiry::literal_result(&transcript, span, &tokens) {
+                    inquiry::publish((span, InquiryStatus::Completed, fields), started, emit)?;
+                } else if let Some(status) = extractor.enqueue(item_id, span, transcript, tokens) {
                     inquiry::publish((span, status, Vec::new()), started, emit)?;
                 }
             }
@@ -835,6 +998,7 @@ fn handle_event(
         }
         ServerEvent::ResponseCreated { response } => {
             if let Some(active) = &mut protocol.active
+                && active.id.is_none()
                 && response
                     .metadata
                     .as_ref()
@@ -843,6 +1007,9 @@ fn handle_event(
                     == Some(active.sequence)
             {
                 active.id = Some(response.id);
+                if let Some(job) = queue.jobs.front() {
+                    emit(job.timing("responseCreated", started))?;
+                }
             }
         }
         ServerEvent::Delta { response_id, delta } => {
@@ -869,7 +1036,7 @@ fn handle_event(
             {
                 return Ok(None);
             }
-            emit_usage(&response.usage, emit)?;
+            crate::realtime::emit_usage(&response.usage, emit)?;
             if response.status.as_deref() != Some("completed") {
                 let limit_code = response.status_details["error"]["code"].as_str()
                     == Some("rate_limit_exceeded");
@@ -881,6 +1048,13 @@ fn handle_event(
                 return Ok(Some((error, None)));
             }
             let active = protocol.active.take().ok_or(Failure::Translation)?;
+            if !queue
+                .jobs
+                .front()
+                .is_some_and(|job| matches!(job.submitted, Submitted::Committed(_)))
+            {
+                return Ok(Some((Failure::Translation, None)));
+            }
             let job = queue
                 .jobs
                 .pop_front()
@@ -894,7 +1068,7 @@ fn handle_event(
                 .filter(|part| part["type"] == "output_text")
                 .filter_map(|part| part["text"].as_str())
                 .collect();
-            let subtitle = translated_subtitle(if text.trim().is_empty() {
+            let subtitle = final_subtitle(if text.trim().is_empty() {
                 &active.draft
             } else {
                 &text
@@ -912,7 +1086,7 @@ fn handle_event(
                 // Preserve the segment and its independent source for review.
                 "[听不清]".to_owned()
             } else {
-                captions.remember(&subtitle);
+                captions.previous_chinese.clone_from(&subtitle);
                 subtitle
             };
             emit(caption_event(&job, subtitle, true, started))?;
@@ -932,12 +1106,24 @@ fn handle_event(
 }
 
 impl Captions {
-    fn remember(&mut self, subtitle: &str) {
-        self.previous_chinese = subtitle.to_owned();
-        self.context.push_back(subtitle.chars().take(240).collect());
-        if self.context.len() > 6 {
-            self.context.pop_front();
+    fn remember_source(&mut self, span: SourceSpan, text: &str) {
+        // Order by audio sequence, not the order of ASR completion. Keep a
+        // short tail: no generated Chinese, old topic, or future turn can
+        // supply business facts to an earlier job during recovery.
+        let mut tail: Vec<_> = text.chars().rev().take(160).collect();
+        tail.reverse();
+        self.recent
+            .insert(span.sequence, (span.end_sample, tail.into_iter().collect()));
+        while self.recent.len() > 6 {
+            self.recent.pop_first();
         }
+    }
+
+    fn context(&self, job: &Job) -> &str {
+        self.recent
+            .get(&job.head.sequence.saturating_sub(1))
+            .filter(|(end, _)| job.head.start.saturating_sub(*end) <= 4 * SAMPLE_RATE as u64)
+            .map_or("", |(_, text)| text.as_str())
     }
 }
 
@@ -990,29 +1176,20 @@ fn caption_event(job: &Job, text: String, final_text: bool, started: Instant) ->
     }
 }
 
-fn emit_usage(usage: &Value, emit: &impl Fn(Event) -> Result<(), Failure>) -> Result<(), Failure> {
-    if usage.is_null() {
-        return Ok(());
-    }
-    let token_count = |path: &str| usage.pointer(path).and_then(Value::as_u64).unwrap_or(0);
-    emit(Event::Usage {
-        input: token_count("/input_tokens"),
-        output: token_count("/output_tokens"),
-        cached: token_count("/input_token_details/cached_tokens"),
-        audio_input: token_count("/input_token_details/audio_tokens"),
-        text_input: token_count("/input_token_details/text_tokens"),
-        cached_audio: token_count("/input_token_details/cached_tokens_details/audio_tokens"),
-        cached_text: token_count("/input_token_details/cached_tokens_details/text_tokens"),
-        audio_output: token_count("/output_token_details/audio_tokens"),
-        text_output: token_count("/output_token_details/text_tokens"),
-    })
-}
+#[cfg(test)]
+mod endurance;
+#[cfg(test)]
+mod latency;
+
+#[cfg(test)]
+mod resilience;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use futures_util::StreamExt;
+    use serde_json::Value;
     use std::sync::Mutex;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::timeout;
@@ -1194,7 +1371,7 @@ mod tests {
             });
             let events = Mutex::new(Vec::new());
             stream_pilot(socket, ConnectionSettings {
-                model: "simulated".into(), credential: String::new(), gateway: None,
+                model: "simulated".into(), credential: String::new(), gateway: Some("wss://test.invalid/realtime".into()),
             }, "simulated".into(), Arc::new(RwLock::new(PilotSettings::default())), &mut rx, &stop, &end,
                 Instant::now(), &|event| { events.lock().unwrap().push(event); Ok(()) }).await.unwrap();
             capture.await.unwrap();

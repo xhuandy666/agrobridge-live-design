@@ -1,0 +1,67 @@
+{
+  "name": "development",
+  "cases": [
+    {
+      "id": "d01", "voice": "Daniel", "speech": "We need twelve boxes of green tea.",
+      "checks": [["quantity", "12|十二"], ["unit", "箱|盒"], ["term", "绿茶"]],
+      "fields": [{"kind":"product","value":"green tea"}, {"kind":"quantity","value":"12|twelve","unit":"box|boxes","product":"green tea"}]
+    },
+    {
+      "id": "d02", "voice": "Daniel", "speech": "Sorry, make that twenty boxes of green tea.",
+      "checks": [["correction", "改|抱歉|对不起|更正|说错|应该是|换成"], ["quantity", "20|二十"], ["unit", "箱|盒"]],
+      "fields": [{"kind":"product","value":"green tea"}, {"kind":"quantity","value":"20|twenty","unit":"box|boxes","product":"green tea","scope":"correction"}],
+      "forbiddenDraft": ["(?:12|twelve) boxes"]
+    },
+    {
+      "id": "d03", "voice": "Samantha", "speech": "Do not ship the red valves.",
+      "checks": [["negation", "不|别|禁止|无需|勿"], ["meaning","红.*阀"]],
+      "fields": [{"kind":"product","value":"red valves?","scope":"negative"}],
+      "forbiddenDraft": ["Please confirm the product name.*red valve"]
+    },
+    {
+      "id": "d04", "voice": "Samantha", "speech": "If the test passes, send a sample of the blue filter.",
+      "checks": [["conditional","如果|要是|若|通过.*后|一旦|假如|合格.*再"], ["meaning","样|试用"]],
+      "fields": [{"kind":"product","value":"blue filter"}, {"kind":"sampleRequest","value":"sample","product":"blue filter","scope":"conditional"}]
+    },
+    {
+      "id": "d05", "voice": "Daniel", "speech": "The model number is B X four seven nine.",
+      "checks": [["code","B[ .-]*X[ .-]*4[ .-]*7[ .-]*9"]],
+      "fields": [{"kind":"product","value":"b[ .-]*x[ .-]*(4[ .-]*7[ .-]*9|four seven nine)"}]
+    },
+    {
+      "id": "d06", "voice": "Samantha", "speech": "Is the price fifteen dollars per kilogram?",
+      "checks": [["quantity", "15|十五"], ["unit","公斤|千克|kg"], ["question","吗|[?？]|是否"]],
+      "fields": [{"kind":"price","value":"15|fifteen","unit":"usd|dollar|\\$","scope":"question"}]
+    },
+    {
+      "id": "d07", "voice": "Daniel", "speech": "We prefer wettable powder.",
+      "checks": [["term", "可湿性粉剂|可湿性粉末|WP"]],
+      "fields": [{"kind":"formulation","value":"wettable powder"}]
+    },
+    {
+      "id": "d08", "voice": "Samantha", "speech": "Please send the certificate of origin.",
+      "checks": [["term", "原产地证|产地证|原产地证明"]],
+      "fields": [{"kind":"document","value":"certificate of origin"}]
+    },
+    {
+      "id": "d09", "voice": "Daniel", "speech": "Could you confirm the delivery date?", "gainDb": -17,
+      "checks": [["question", "吗|[?？]|能否|请问"],["meaning","交货|交付|送货|到货|交期"]],
+      "fields": []
+    },
+    {
+      "id": "d10", "voice": "Samantha", "speech": "The destination port is Rotterdam.",
+      "checks": [["term","鹿特丹|Rotterdam"]],
+      "fields": [{"kind":"port","value":"Rotterdam"}]
+    },
+    {
+      "id": "d11", "voice": "Samantha", "speech": "Please pack the coffee in five kilogram bags.",
+      "checks": [["quantity", "5|五"],["unit","公斤|千克|kg"],["meaning","袋"]],
+      "fields": [{"kind":"product","value":"coffee"}, {"kind":"packaging","value":"bag","product":"coffee"}]
+    },
+    {
+      "id": "d12", "voice": "Daniel", "speech": "Thank you very much.",
+      "checks": [["meaning","谢谢|感谢|多谢"]],
+      "fields": []
+    }
+  ]
+}

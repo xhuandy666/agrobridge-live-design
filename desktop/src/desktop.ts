@@ -11,6 +11,9 @@ export type TranslationEvent =
   | { type: "ready"; model: string; atMs: number }
   | { type: "audio"; level: number; sentSamples: number }
   | { type: "requested"; sequence: number; atMs: number; vadStartMs: number | null; vadEndMs: number | null }
+  | { type: "pilotTiming"; sequence: number; revision: number; stage: string; atMs: number }
+  | { type: "serviceUsage"; service: "transcription" | "inquiry"; input: number | null;
+      output: number | null; cached: number; seconds: number | null }
   | { type: "caption"; sequence: number; text: string; finalText: boolean; atMs: number }
   | { type: "pilotCaption"; sequence: number; revision: number; startSample: number; endSample: number;
       text: string; finalText: boolean; atMs: number }
@@ -25,6 +28,7 @@ export type TranslationEvent =
       textInput: number; cachedAudio: number; cachedText: number; audioOutput: number; textOutput: number }
   | { type: "queue"; pending: number; bufferedMs: number }
   | { type: "transportRtt"; millis: number }
+  | { type: "transportIssue"; code: string; atMs: number }
   | { type: "vocabulary"; version: string; entries: number; characters: number; tokens: number }
   | { type: "error"; message: string; code: string }
   | { type: "stopping" | "stopped" | "paused" };

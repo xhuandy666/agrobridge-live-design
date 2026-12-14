@@ -111,7 +111,10 @@ test("extracts once from a transcript produced for the authenticated member", { 
   provider.on("connection", (connection) => connection.on("message", (data) => {
     const event = JSON.parse(data);
     if (event.type === "session.update") {
-      assert.deepEqual(event.session.audio.input.transcription, { model: "gpt-transcribe" });
+      const transcription = event.session.audio.input.transcription;
+      assert.equal(transcription.model, "gpt-transcribe");
+      assert.equal(transcription.language, "en");
+      assert.notEqual(transcription.prompt, "ignored");
       assert.deepEqual(event.session.include, ["item.input_audio_transcription.logprobs"]);
       connection.send(JSON.stringify({ type: "session.updated" }));
     } else if (event.type === "input_audio_buffer.commit") {

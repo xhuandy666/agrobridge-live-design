@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createRoot } from "react-dom/client";
 import { demo, desktop, type Anchor, type CallSignal, type Device, type Settings, type TranslationEvent } from "./desktop";
 import { assembleInquiry, copyableLine, enrichLine, subtitleReview, type Accent, type Call, type Line, type LineEvidence } from "./inquiry";
+import { emptyTimeline, finishTimeline, receiveCaption, receiveEvidence } from "./timeline";
+import { meaningful, hasChinese } from "./legibility";
 import { Caption } from "./caption";
 import { Banner, Icon, Popover, Segmented, Sheet, Slider, StatusPill, Switch, Wave, useFlash } from "./ui";
 import { SettingsSheet, type Display } from "./preferences";
@@ -64,6 +66,28 @@ const initialDisplay: Display = {
   ...(demo && params.get("size") ? { textSize: params.get("size") as Display["textSize"] } : {}),
 };
 
+// This marks a rendering opportunity on a visible view. The independent
+// WebKit harness additionally checks opacity, clipping and the final prefix.
+function usePaintTiming(stage: string, run: number | null, line: Line | undefined, report: (event: Diagnostic) => void) {
+  const sequence = line?.sequence;
+  const revision = line?.revision;
+  const last = useRef("");
+  useLayoutEffect(() => {
+    if (run === null || sequence === undefined || revision === undefined || document.hidden) return;
+    const id = [run, sequence, revision].join("/");
+    if (last.current === id) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame((now) => {
+        if (document.hidden) return;
+        last.current = id;
+        report({ type: stage, sequence, revision, webviewMs: Math.round(now) });
+      });
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [stage, run, sequence, revision, report]);
+}
+
 function App() {
   const [settings, setSettings] = useState<Settings>();
   const [devices, setDevices] = useState<Device[]>([]);
@@ -74,7 +98,7 @@ function App() {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [dismissed, setDismissed] = useState("");
-  const [lines, setLines] = useState<Line[]>([]);
+  const [{ lines, partial }, setTimeline] = useState(emptyTimeline);
   const [checked, setChecked] = useState(new Set<string>());
   const [shown, showLine] = useState<number | null>(null);
   const [level, setLevel] = useState(0);
@@ -108,7 +132,6 @@ function App() {
   const eventLog = useRef<Diagnostic[]>([]);
   const usageTotals = useRef({ ...zeroUsage });
   const usageReports = useRef(0);
-  const painted = useRef(new Set<number>());
   const pendingAction = useRef<(action: string) => void>(() => {});
   const maxSequence = useRef(0);
   const maxSample = useRef(0);
@@ -122,9 +145,13 @@ function App() {
 
   const active = phase === "ready" || phase === "connecting" || phase === "stopping";
   const locked = active || phase === "paused";
-  const visible = shown === null ? lines.at(-1) : lines.find((line) => line.sequence === shown);
-  const paintedSequence = visible && !visible.gap && /\p{Script=Han}/u.test(visible.text) ? visible.sequence : null;
-  const entries = useMemo(() => assembleInquiry(lines, checked), [lines, checked]);
+  const selectedIndex = shown === null ? lines.length - (partial ? 0 : 1) : lines.findIndex((line) => line.sequence === shown);
+  const visible = shown === null && partial ? partial : lines[selectedIndex];
+  const previous = selectedIndex > 0 ? lines[selectedIndex - 1] : undefined;
+  const displayed = shown === null && form === "live" && visible && !visible.gap && hasChinese(visible.text)
+    ? visible : undefined;
+  const needEntries = form === "workbench" || Boolean(metadata?.endedAt);
+  const entries = useMemo(() => needEntries ? assembleInquiry(lines, checked) : [], [lines, checked, needEntries]);
   const record = useMemo(() => metadata?.endedAt && lines.some((line) => line.finalText)
     ? { ...metadata, lines: lines.filter((line) => line.finalText)
       .map((line) => ({ ...line, captionReview: subtitleReview(line) || undefined })), inquiry: entries }
@@ -137,11 +164,11 @@ function App() {
     ? `${device.id === "whatsapp" ? "" : "系统声音 · "}${device.name}`
     : "未检测到音源";
 
-  function log(value: Diagnostic) {
+  const log = useCallback((value: Diagnostic) => {
     eventLog.current.push({ webviewMs: Math.round(performance.now()), ...value });
     // Keep the opening samples for comparison with long-call tail latency.
     if (eventLog.current.length > 32_000) eventLog.current.splice(256, 512);
-  }
+  }, []);
 
   const copy = useCallback(async (text: string, quiet = false) => {
     try {
@@ -170,6 +197,9 @@ function App() {
     setPopover(null);
     setStripOpen(false);
   }, []);
+
+  const closeWorkbench = useCallback(() => goForm(locked ? "live" : "stage"), [goForm, locked]);
+  const copyFromWorkbench = useCallback((text: string) => copy(text, true), [copy]);
 
   const openPopover = (name: PopoverName, anchor: HTMLElement) =>
     setPopover((prior) => (prior?.name === name && prior.anchor === anchor ? null : { name, anchor }));
@@ -289,19 +319,10 @@ function App() {
     return () => observer.disconnect();
   }, []);
 
-  useLayoutEffect(() => {
-    const id = run.current;
-    if (paintedSequence === null || painted.current.has(paintedSequence) || id === null || shown !== null) return;
-    let second = 0;
-    const first = requestAnimationFrame(() => {
-      second = requestAnimationFrame((now) => {
-        if (id !== run.current || painted.current.has(paintedSequence)) return;
-        painted.current.add(paintedSequence);
-        log({ type: "paintOpportunity", sequence: paintedSequence, webviewMs: Math.round(now) });
-      });
-    });
-    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [paintedSequence, shown]);
+  const readable = displayed && (displayed.finalText || [...meaningful(displayed.text)].length >= 4);
+  usePaintTiming("paintOpportunity", run.current, displayed, log);
+  usePaintTiming("readableOpportunity", run.current, readable ? displayed : undefined, log);
+  usePaintTiming("finalOpportunity", run.current, displayed?.finalText ? displayed : undefined, log);
 
   const banner = error
     ? { key: `error:${error}`, tone: "error" as const, text: error, dismiss: true,
@@ -389,14 +410,7 @@ function App() {
   function updateLine(line: Line) {
     maxSequence.current = Math.max(maxSequence.current, line.sequence);
     maxSample.current = Math.max(maxSample.current, line.endSample ?? 0);
-    setLines((prior) => {
-      const index = prior.findIndex((item) => item.sequence === line.sequence);
-      if (index >= 0) {
-        if (prior[index].finalText || prior[index].revision > line.revision) return prior;
-        return [...prior.slice(0, index), line, ...prior.slice(index + 1)];
-      }
-      return [...prior, line].sort((a, b) => a.sequence - b.sequence);
-    });
+    setTimeline((prior) => receiveCaption(prior, line));
   }
 
   function finish(next: Phase) {
@@ -406,8 +420,7 @@ function App() {
     setWaiting("");
     setPending(0);
     setSourceRecovery(false);
-    setLines((prior) => prior.map((line) => line.finalText ? line
-      : { ...line, text: "［此段未译］", english: "", fields: [], finalText: true, gap: true }));
+    setTimeline(finishTimeline);
     if (next !== "paused") setMetadata((call) => call && { ...call, endedAt: new Date().toISOString() });
   }
 
@@ -419,7 +432,7 @@ function App() {
     const offset = resume ? maxSequence.current : 0;
     const sampleOffset = resume ? maxSample.current : 0;
     const priorSamples = resume ? sentSamples : 0;
-    const firstDeltas = new Set<number>();
+    let lastFirstCharacter = "";
     const evidenceBySequence = new Map<number, LineEvidence>();
 
     function updateEvidence(sequence: number, update: LineEvidence) {
@@ -432,7 +445,7 @@ function App() {
       if (evidenceBySequence.size > 96) {
         evidenceBySequence.delete(Math.min(...evidenceBySequence.keys()));
       }
-      setLines((lines) => lines.map((line) => line.sequence === sequence ? enrichLine(line, evidence) : line));
+      setTimeline((prior) => receiveEvidence(prior, sequence, (line) => enrichLine(line, evidence)));
     }
 
     if (!resume) {
@@ -440,9 +453,8 @@ function App() {
       const stamp = new Date().toISOString();
       const callId = crypto.randomUUID();
       setMetadata({ id: callId, beganAt: stamp, endedAt: "", customer: customer.trim(), source, accent, vocabulary: "" });
-      setLines([]);
+      setTimeline(emptyTimeline);
       setChecked(new Set());
-      painted.current.clear();
       requestedAt.current.clear();
       setSentSamples(0);
       setLatency(null);
@@ -477,6 +489,8 @@ function App() {
           log(event);
           break;
         case "audio": setLevel(event.level); setSentSamples(priorSamples + event.sentSamples); break;
+        case "pilotTiming": log({ ...event, sequence: offset + event.sequence }); break;
+        case "serviceUsage": log(event); break;
         case "requested":
           requestedAt.current.set(offset + event.sequence, event.atMs);
           log({ ...event, sequence: offset + event.sequence });
@@ -488,11 +502,16 @@ function App() {
             : { ...baseLine, ...event, sequence, startSample: event.startSample + sampleOffset, endSample: event.endSample + sampleOffset };
           const evidence = event.type === "pilotCaption" ? evidenceBySequence.get(sequence) : undefined;
           if (line.text) updateLine(evidence ? enrichLine(line, evidence) : line);
-          if (event.finalText) log({ type: "final", sequence, atMs: event.atMs });
-          else if (!firstDeltas.has(sequence) && /\p{Script=Han}/u.test(line.text)) {
-            firstDeltas.add(sequence);
-            setLatency(Math.max(0, Math.round(event.atMs - (requestedAt.current.get(sequence) ?? event.atMs))));
-            log({ type: "delta", sequence, atMs: event.atMs });
+          const identity = [sequence, line.revision].join("/");
+          if (identity !== lastFirstCharacter && hasChinese(line.text)) {
+            lastFirstCharacter = identity;
+            const requested = requestedAt.current.get(sequence);
+            if (requested !== undefined) setLatency(Math.max(0, Math.round(event.atMs - requested)));
+            log({ type: "delta", sequence, revision: line.revision, atMs: event.atMs });
+          }
+          if (event.finalText) {
+            requestedAt.current.delete(sequence);
+            log({ type: "final", sequence, revision: line.revision, atMs: event.atMs });
           }
           break;
         }
@@ -516,12 +535,14 @@ function App() {
         case "gap":
         case "pilotGap": {
           const sequence = offset + event.sequence;
+          const first = event.type === "pilotGap" ? offset + event.firstSequence : sequence;
+          for (const pending of requestedAt.current.keys()) {
+            if (pending >= first && pending <= sequence) requestedAt.current.delete(pending);
+          }
           const text = event.type === "pilotGap" ? `［片段 ${offset + event.firstSequence}–${sequence} 未译］` : "［此段未译］";
           updateLine({ ...baseLine, sequence, text, revision: Number.MAX_SAFE_INTEGER,
             startSample: event.type === "pilotGap" ? event.startSample + sampleOffset : null,
             endSample: event.type === "pilotGap" ? event.endSample + sampleOffset : null, gap: true, finalText: true });
-          if (event.type === "pilotGap") setLines((prior) => prior.filter((line) => line.finalText
-            || line.sequence < offset + event.firstSequence || line.sequence >= sequence));
           log({ ...event, sequence });
           break;
         }
@@ -542,6 +563,7 @@ function App() {
           usageReports.current += 1;
           log(event);
           break;
+        case "transportIssue":
         case "transportRtt": log(event); break;
         case "stopping": setPhase("stopping"); setLevel(0); break;
         case "paused": log(event); finish("paused"); break;
@@ -590,7 +612,7 @@ function App() {
     <>
       <div className="pop-title">连接详情</div>
       <div className="pop-row"><span>状态</span><b>{stateText}</b></div>
-      <div className="pop-row"><span>首字延迟</span><b>{latency === null ? "—" : `${latency} ms`}</b></div>
+      <div className="pop-row"><span>请求至首字</span><b>{latency === null ? "—" : `${latency} ms`}</b></div>
       <div className="pop-row"><span>待译队列</span><b>{pending} 段</b></div>
       <div className="pop-row"><span>已送音频</span><b>{clock(sentSamples / 24000)}</b></div>
       <div className="pop-row"><span>模型</span><b>{settings?.model ?? "—"}</b></div>
@@ -705,7 +727,7 @@ function App() {
 
       {strip && (
         <div className="statusstrip region r-live">
-          <span className="kv">首字延迟<b>{latency === null ? "—" : `${latency} ms`}</b></span>
+          <span className="kv">请求至首字<b>{latency === null ? "—" : `${latency} ms`}</b></span>
           <span className="kv">待译队列<b>{pending} 段</b></span>
           <span className="kv">已送音频<b>{clock(sentSamples / 24000)}</b></span>
           <span className="kv">模型<b className="ellipsis">{settings?.model ?? "—"}</b></span>
@@ -732,8 +754,8 @@ function App() {
       </div>
 
       <Caption
-        lines={lines}
-        shown={shown}
+        current={visible}
+        previous={previous}
         size={display.textSize}
         english={display.english}
         placeholder={placeholder}
@@ -845,11 +867,11 @@ function App() {
             check={check}
             saved={saved}
             record={record}
-            call={metadata ? { customer: metadata.customer, beganAt: metadata.beganAt } : null}
+            call={metadata}
             seconds={Math.floor(maxSample.current / 24000)}
-            copy={(text) => copy(text, true)}
+            copy={copyFromWorkbench}
             report={report}
-            onClose={() => goForm(locked ? "live" : "stage")}
+            onClose={closeWorkbench}
           />
         )}
       </div>

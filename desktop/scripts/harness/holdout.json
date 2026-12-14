@@ -1,0 +1,130 @@
+{
+  "name": "unseen voices and orders",
+  "cases": [
+    {
+      "id":"h01","voice":"Karen","speech":"Could you send samples of the black cable by Friday?",
+      "checks":[["meaning","样品|样本|寄样|送样"],["meaning","周五|星期五|礼拜五"],["question","吗|能否|[?？]|可否"]],
+      "fields":[{"kind":"product","value":"black cable"},{"kind":"sampleRequest","value":"sample","product":"black cable","scope":"question"}]
+    },
+    {
+      "id":"h02","voice":"Karen","speech":"We will take thirty rolls of black cable.",
+      "checks":[["quantity","30|三十"],["unit","卷|盘|轴"],["term","电缆|线缆|电线|黑线"]],
+      "fields":[{"kind":"product","value":"black cable"},{"kind":"quantity","value":"30|thirty","unit":"rolls?","product":"black cable"}]
+    },
+    {
+      "id":"h03","voice":"Karen","speech":"Correction, we need thirteen rolls of black cable.",
+      "checks":[["correction","更正|改|纠正|修正|口误|说错"],["quantity","13|十三"],["unit","卷|盘|轴"]],
+      "fields":[{"kind":"product","value":"black cable"},{"kind":"quantity","value":"13|thirteen","unit":"rolls?","product":"black cable","scope":"correction"}],
+      "forbiddenDraft":["(?:30|thirty) rolls?"]
+    },
+    {
+      "id":"h04","voice":"Rishi","speech":"We do not want the liquid concentrate.",
+      "checks":[["negation","不|别|禁止|无需|拒绝"],["term","液.*浓缩|浓缩.*液|浓缩液"]],
+      "fields":[{"kind":"product","value":"liquid concentrate","scope":"negative"}],
+      "forbiddenDraft":["Please confirm the product name.*liquid concentrate"]
+    },
+    {
+      "id":"h05","voice":"Rishi","speech":"Only if the label is approved, ship eight cartons of fertilizer.",
+      "checks":[["conditional","如果|只有|批准.*才|批准.*后|通过.*再|若|一旦"],["quantity","8|八"],["unit","箱"],["term","肥料|化肥"]],
+      "fields":[{"kind":"product","value":"fertili[sz]er"},{"kind":"quantity","value":"8|eight","unit":"cartons?","product":"fertili[sz]er","scope":"conditional"}],
+      "forbiddenDraft":["Please confirm the quantity.*(?:8|eight) cartons"]
+    },
+    {
+      "id":"h06","voice":"Rishi","speech":"Our destination port is Singapore.",
+      "checks":[["term","新加坡|Singapore"],["meaning","港|目的地"]],
+      "fields":[{"kind":"port","value":"Singapore"}]
+    },
+    {
+      "id":"h07","voice":"Moira","speech":"The spare part number is T K nine one six.",
+      "checks":[["code","T[ .-]*K[ .-]*9[ .-]*1[ .-]*6"]],
+      "fields":[{"kind":"product","value":"t[ .-]*k[ .-]*(9[ .-]*1[ .-]*6|nine one six)"}]
+    },
+    {
+      "id":"h08","voice":"Moira","speech":"Use the water dispersible granules.",
+      "checks":[["term","水分散.{0,4}(粒|颗)|水溶.{0,2}颗粒|WDG|WG"]],
+      "fields":[{"kind":"formulation","value":"water[ -]dispersible granules?"}]
+    },
+    {
+      "id":"h09","voice":"Moira","speech":"Please quote seven euros per litre for olive oil.",
+      "checks":[["quantity","7|七"],["unit","欧元|欧币|€"],["unit","升|/L"],["term","橄榄油"]],
+      "fields":[{"kind":"product","value":"olive oil"},{"kind":"price","value":"7|seven","unit":"euro|eur|€","product":"olive oil"}]
+    },
+    {
+      "id":"h10","voice":"Tessa","speech":"We require forty five kilograms of zinc powder.",
+      "checks":[["term","锌粉|锌末|锌粉末"],["quantity","45|四十五"],["unit","公斤|千克|kg"]],
+      "fields":[{"kind":"product","value":"zinc powder"},{"kind":"quantity","value":"45|forty[ -]five","unit":"kg|kilos?|kilograms?","product":"zinc powder"}]
+    },
+    {
+      "id":"h11","voice":"Tessa","speech":"Please pack the zinc powder in sealed bags.",
+      "checks":[["meaning","密封|封口"],["unit","袋"]],
+      "fields":[{"kind":"product","value":"zinc powder"},{"kind":"packaging","value":"sealed bags?","product":"zinc powder"}]
+    },
+    {
+      "id":"h12","voice":"Tessa","speech":"Do not dispatch any samples yet.",
+      "checks":[["negation","不|别|暂缓|禁止|勿|无需"],["meaning","样品|样本|寄样|送样"]],
+      "fields":[{"kind":"sampleRequest","value":"samples?","scope":"negative"}],
+      "forbiddenDraft":["confirm this sample request.*[Dd]o not"]
+    },
+    {
+      "id":"h13","voice":"Karen","speech":"Would you accept payment on Monday?","gainDb":-16,
+      "checks":[["meaning","付款|支付|付钱|结款|汇款|打款|收款"],["question","吗|是否|能否|[?？]"],["meaning","星期一|周一|礼拜一"]],
+      "fields":[]
+    },
+    {
+      "id":"h14","voice":"Rishi","speech":"The batch code is Q F six eight two.","rate":145,
+      "checks":[["code","Q[ .-]*F[ .-]*6[ .-]*8[ .-]*2"]],
+      "fields":[{"kind":"product","value":"q[ .-]*f[ .-]*(6[ .-]*8[ .-]*2|six eight two)"}]
+    },
+    {
+      "id":"h15","voice":"Rishi","speech":"We need two hundred bottles of hand soap.","pauseMs":400,
+      "checks":[["quantity","200|两百|二百"],["unit","瓶"],["term","洗手液|洗手皂|洗手乳|洗手用的肥皂"]],
+      "fields":[{"kind":"product","value":"hand soap"},{"kind":"quantity","value":"200|two hundred","unit":"bottles?","product":"hand soap"}]
+    },
+    {
+      "id":"h16","voice":"Rishi","speech":"Sorry, change the hand soap order to three hundred bottles.","pauseMs":450,
+      "checks":[["correction","改|歉|对不起|更正|调整|换成"],["quantity","300|三百"],["unit","瓶"]],
+      "fields":[{"kind":"product","value":"hand soap"},{"kind":"quantity","value":"300|three hundred","unit":"bottles?","product":"hand soap","scope":"correction"}],
+      "forbiddenDraft":["(?:200|two hundred) bottles?"]
+    },
+    {
+      "id":"h17","voice":"Moira","speech":"If the price goes up, we will cancel the order.",
+      "checks":[["conditional","如果|要是|假如|一旦|若|只要|的话"],["meaning","取消|撤销|退订"]],
+      "fields":[]
+    },
+    {
+      "id":"h18","voice":"Moira","speech":"We can accept the sample but we cannot accept that price.",
+      "checks":[["negation","不.{0,6}(价|报价)|价.{0,6}不"],["meaning","样品|样本"]],
+      "fields":[{"kind":"sampleRequest","value":"sample"}]
+    },
+    {
+      "id":"h19","voice":"Tessa","speech":"Please include a safety data sheet with the shipment.",
+      "checks":[["term","安全.{0,6}(表|清单|说明书|资料|文件)|SDS"]],
+      "fields":[{"kind":"document","value":"safety data sheet"}]
+    },
+    {
+      "id":"h20","voice":"Tessa","speech":"The concentration is twenty five percent.",
+      "checks":[["quantity","25|二十五"],["unit","%|％|百分之"]],
+      "fields":[{"kind":"concentration","value":"25|twenty[ -]five","unit":"%|percent|per cent"}]
+    },
+    {
+      "id":"h21","voice":"Karen","speech":"Is it five hundred millilitres or five hundred litres?",
+      "checks":[["quantity","500|五百"],["unit","毫升|ml"],["unit","(?<!毫)升|(?<!m)\\bL\\b"],["question","还是|或|[?？]"]],
+      "fields":[{"kind":"quantity","value":"500|five hundred","unit":"millilit(res?|ers?)|ml","scope":"question"},{"kind":"quantity","value":"500|five hundred","unit":"lit(res?|ers?)|^l$","scope":"question"}]
+    },
+    {
+      "id":"h22","voice":"Karen","speech":"The unit price is nine dollars and fifty cents per box.",
+      "checks":[["quantity","9\\.5|9.{0,5}50|九.{0,4}五"],["unit","美元|美金|\\$"],["unit","箱|盒"]],
+      "fields":[{"kind":"price","value":"9\\.50?|nine dollars and fifty","unit":"dollar|usd|\\$|cents?"}]
+    },
+    {
+      "id":"h23","voice":"Rishi","speech":"We want the shipping documents before the end of the month because our bank requires a copy of the commercial invoice before it can release payment for this order.","rate":145,
+      "checks":[["term","发票"],["meaning","银行"],["meaning","月底|月末|本月结束|月[底末]前"],["meaning","付款|支付|放款|款项|货款"]],
+      "fields":[{"kind":"document","value":"shipping documents?"},{"kind":"document","value":"invoice"}]
+    },
+    {
+      "id":"h24","voice":"Moira","speech":"Thank you. Goodbye.","pauseMs":5000,
+      "checks":[["meaning","谢"],["meaning","见|拜|再会|回头"]],
+      "fields":[]
+    }
+  ]
+}
