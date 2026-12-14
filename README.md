@@ -10,14 +10,14 @@ AgroBridge Live 帮外贸业务员在 **WhatsApp 桌面通话**中听懂客户�
 
 ## 下载安装
 
-| 电脑 | v0.4 安装包 |
+| 电脑 | v0.5 安装包 |
 | --- | --- |
-| Windows 11（x64） | [标准安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-Windows-x64-Setup.exe) · [离线安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-Windows-x64-Offline-Setup.exe) |
-| Apple 芯片的 Mac（macOS 13 或更高版本） | [下载磁盘镜像](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-macOS-arm64.dmg) |
+| Windows 11（x64） | [标准安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-Windows-x64-Setup.exe) · [离线安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-Windows-x64-Offline-Setup.exe) |
+| Apple 芯片的 Mac（macOS 13 或更高版本） | [下载磁盘镜像](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-macOS-arm64.dmg) |
 
-Windows 双击安装程序。Mac 打开镜像，把应用拖入「应用程序」。Mac 版尚未经过 Apple 公证，首次打开时可能出现安全提示。[查看发布说明与文件校验值](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.4)
+Windows 双击安装程序。Mac 打开镜像，把应用拖入「应用程序」。Windows 安装包尚未签署发布者证书，Mac 版尚未通过 Apple 公证，首次打开时系统可能显示安全提示。[查看发布说明与文件校验值](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.5)
 
-**版本说明**　下载页提供 v0.4。本轮优化已合入 `main` 分支，尚未包含在上述安装包中。[从源码运行](desktop/README.md)
+**v0.5 更新**　字幕更快显示，工作台会提示中英文里不一致的数量、单位和型号。客户改口或撤回需求时，请重新核对相关条目。[从源码运行](desktop/README.md)
 
 ## 第一次通话
 
@@ -47,13 +47,13 @@ Windows 双击安装程序。Mac 打开镜像，把应用拖入「应用程序�
 
 ## 本轮测评
 
-2026 年 12 月 14 日，在相同模型和相同输入下对比 v0.4 与优化版。**从客户说完到中文字幕首次可读，中位时间缩短了 665 毫秒，约 35%。**
+2026 年 12 月 14 日，在相同模型和相同输入下对比 v0.4 与 v0.5 的翻译流程。**从客户说完到中文字幕首次可读，中位时间缩短了 665 毫秒，约 35%。**
 
-| 测量项目 | v0.4 | 优化版 |
+| 测量项目 | v0.4 | v0.5 |
 | --- | ---: | ---: |
 | 首个中文字返回，中位时间 | 1.58 秒 | 1.18 秒 |
 | 首次可读字幕上屏，中位时间 | 1.88 秒 | **1.22 秒** |
-| 95% 的可测片段显示可读字幕所需时间 | 2.71 秒 | 2.19 秒 |
+| 95% 的可测片段在此时间内显示可读字幕 | 2.71 秒 | 2.19 秒 |
 | 114 段定稿中没有有效中文的片段 | 5 段 | 1 段 |
 | 提取的询盘字段中，正确的比例 | 71.4% | **91.1%** |
 | 参考询盘字段中，被正确提取的比例 | 26.0% | **95.8%** |
