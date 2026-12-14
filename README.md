@@ -1,41 +1,65 @@
 # AgroBridge Live
 
-AgroBridge Live 是一个 WhatsApp 桌面通话助手。客户说英语时，你可以边听边看中文字幕。通话结束后，打开工作台回看对话、核对客户需求，再把英文确认草稿发给客户。
+AgroBridge Live 帮外贸业务员在 **WhatsApp 桌面通话**中听懂客户、记下询盘。客户说英语时，悬浮窗逐句显示中文字幕。通话结束后，你可以对照英文原话，核对品名、数量和报价，再把英文确认草稿复制到 WhatsApp。
 
-![AgroBridge Live 通话字幕，显示中文和英文](docs/screenshots/v0.4-live.png)
+[下载安装](#下载安装) · [第一次通话](#第一次通话) · [核对询盘](#核对询盘) · [本轮测评](#本轮测评)
 
-截图来自 0.4 应用界面，字幕和数值使用示例数据。
+![通话悬浮窗显示客户的样品需求、报价和英文原话](docs/screenshots/v0.4-live.png)
 
-## 下载 0.4
+*截图来自 v0.4，通话内容和界面数值均为演示数据。*
 
-| 电脑 | 安装包 |
+## 下载安装
+
+| 电脑 | v0.4 安装包 |
 | --- | --- |
-| Windows 11（64 位） | [下载安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-Windows-x64-Setup.exe) · [离线安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-Windows-x64-Offline-Setup.exe) |
-| 带 Apple 芯片的 Mac（macOS 13 或更新版本） | [下载安装镜像](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-macOS-arm64.dmg) |
+| Windows 11（x64） | [标准安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-Windows-x64-Setup.exe) · [离线安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-Windows-x64-Offline-Setup.exe) |
+| Apple 芯片的 Mac（macOS 13 或更高版本） | [下载磁盘镜像](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.4/AgroBridge-Live-0.4-macOS-arm64.dmg) |
 
-Windows 运行安装程序。Mac 打开下载的镜像，把 AgroBridge Live 拖到「应用程序」。离线包可在没有网络时安装，通话翻译需要联网。首次打开遇到安全提示时，可在发布页核对下载文件。 [发布页与校验文件](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.4)
+Windows 双击安装程序。Mac 打开镜像，把应用拖入「应用程序」。Mac 版尚未经过 Apple 公证，首次打开时可能出现安全提示。[查看发布说明与文件校验值](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.4)
 
-## 怎么用
+**版本说明**　下载页提供 v0.4。本轮优化已合入 `main` 分支，尚未包含在上述安装包中。[从源码运行](desktop/README.md)
 
-1. 打开 WhatsApp 桌面版和 AgroBridge Live。在 AgroBridge Live 的「设置」里填写你的 OpenAI 密钥并保存。Mac 首次使用时，按系统提示允许录制屏幕与系统音频。
-2. 接通 WhatsApp 语音通话。Windows 在「通话音源」选择「WhatsApp 进程」，Mac 选择「WhatsApp 应用声音」。Windows 也可以选择通话正在使用的耳机或扬声器，同一设备播放的其他声音也会被采集。
-3. 点「开始翻译」。通话中可暂停、恢复、复制字幕或打开英文核对行。窗口隐藏后，可通过 Mac 的程序坞、Windows 的应用快捷方式，或托盘里的「显示字幕」找回窗口。
-4. 通话结束时点「结束翻译」，再打开「工作台」。点击需求可跳回对应的一句。核对后可复制英文草稿到 WhatsApp，也可保存纪要或导出 Excel。
+## 第一次通话
+
+1. **配置翻译服务。** 打开 WhatsApp 桌面版和 AgroBridge Live，进入「设置」→「凭据」，输入 OpenAI API 密钥并点「保存」。Mac 上按系统提示允许录制屏幕与系统音频。
+2. **选择通话音源。** Windows 选「WhatsApp 进程」，Mac 选「WhatsApp 应用声音」。Windows 也可以选接听电话的耳机或扬声器，这会同时采集该设备播放的其他声音。
+3. **选择分句方式。** 想看英文原话、整理客户需求，选「本地 · 双语询盘」。只需要中文字幕，选「云端 · 中文字幕」。
+4. **接通后点「开始翻译」。** 看到「已就绪」即可查看字幕。通话中可以暂停、继续翻译或复制字幕。窗口隐藏时，可从系统托盘或菜单栏选择「显示字幕」。
+5. **挂断后点「结束翻译」。** 打开「工作台」，核对本次询盘，按需保存纪要或导出 Excel。
+
+两种模式都需要联网，所选音源会发送到翻译服务并产生 API 费用。「本地」指在电脑上判断句子在哪里结束。离线安装包只解决安装时的联网需求。
 
 <details>
-<summary>查看首次设置界面</summary>
+<summary>查看密钥和英文核对开关的位置</summary>
 
-![macOS 0.4 的设置窗口，显示 OpenAI 密钥输入位置](docs/screenshots/v0.4-settings.png)
+![设置窗口中的英文核对开关和 OpenAI API 密钥输入框](docs/screenshots/v0.4-settings.png)
 
 </details>
 
-## 工作台能做什么
+## 核对询盘
 
-- **回看对话**：搜索和复制中英文字幕，按句查看客户原话。
-- **核对客户需求**：把品名、样品、数量、报价和包装整理到一处。听不清或容易误解的内容会提示核对。
-- **准备下一条消息**：把核对过的内容整理为英文确认草稿，可自行编辑后发给客户。
-- **整理通话记录**：需要时保存到本机，之后可以搜索，也能导出 Excel。
+比如客户先说要 **10 箱**，接着改成 **12 箱**，又问能否按 **每箱 6 美元**报价。工作台会标出更正和待确认的价格。点击右侧条目就能回到左侧对应的字幕，核实客户最终要多少箱、价格是否已经谈妥。
 
-![AgroBridge Live 工作台，左侧是双语字幕，右侧是客户需求和英文确认草稿](docs/screenshots/v0.4-workbench.png)
+![询盘工作台将原来的 10 箱划去，显示最新数量 12 箱，并标出待核对的报价](docs/screenshots/v0.4-workbench.png)
 
-工作台截图使用示例通话内容。
+- **跟进客户**　点「复制英文草稿」，粘贴到 WhatsApp，检查型号、币种和交付条件后自行发送。应用不会自动发消息。
+- **整理记录**　点「保存纪要」将记录加密保存在本机，之后可在「已保存」中查找。需要做台账时可导出 Excel。
+
+## 本轮测评
+
+2026 年 12 月 14 日，在相同模型和相同输入下对比 v0.4 与优化版。**从客户说完到中文字幕首次可读，中位时间缩短了 665 毫秒，约 35%。**
+
+| 测量项目 | v0.4 | 优化版 |
+| --- | ---: | ---: |
+| 首个中文字返回，中位时间 | 1.58 秒 | 1.18 秒 |
+| 首次可读字幕上屏，中位时间 | 1.88 秒 | **1.22 秒** |
+| 95% 的可测片段显示可读字幕所需时间 | 2.71 秒 | 2.19 秒 |
+| 114 段定稿中没有有效中文的片段 | 5 段 | 1 段 |
+| 提取的询盘字段中，正确的比例 | 71.4% | **91.1%** |
+| 参考询盘字段中，被正确提取的比例 | 26.0% | **95.8%** |
+
+前四项来自同一段约 203 秒的客户录音，每版回放两次，并在 Mac 上按原速重放字幕事件。后两项来自 24 条标注业务句的三轮测试，包含需要人工确认的候选字段。
+
+**整句翻译仍有局限。** 业务句完整译对从 66/72 降至 65/72，真人朗读从 37/60 降至 32/60。型号和跨句条件尤其需要复核。本轮尚未进行真实 WhatsApp 通话验收。
+
+[详细测评结果与局限](docs/benchmarks-2026-12-14.md) · [复测方法](desktop/docs/实时语音评测.md) · [开发文档](desktop/docs/AgroBridge-Live-开发文档.md)
