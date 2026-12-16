@@ -10,12 +10,17 @@ AgroBridge Live 帮外贸业务员在 **WhatsApp 桌面通话**中听懂客户�
 
 ## 下载安装
 
-| 电脑 | v0.5 安装包 |
+| 电脑 | v0.5 下载 |
 | --- | --- |
 | Windows 11（x64） | [标准安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-Windows-x64-Setup.exe) · [离线安装包](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-Windows-x64-Offline-Setup.exe) |
+| Windows x64，提示找不到 WebView2 或需要免安装 | [免安装 ZIP（约 425 MB）](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-Windows-x64-Portable.zip)，自带 WebView2 |
 | Apple 芯片的 Mac（macOS 13 或更高版本） | [下载磁盘镜像](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/AgroBridge-Live-0.5-macOS-arm64.dmg) |
 
-Windows 双击安装程序。Mac 打开镜像，把应用拖入「应用程序」。Windows 安装包尚未签署发布者证书，Mac 版尚未通过 Apple 公证，首次打开时系统可能显示安全提示。[查看发布说明与文件校验值](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.5)
+**遇到 “Could not find the WebView2 Runtime” 时**，请选上表的**免安装 ZIP**。先从系统托盘退出旧版，把 ZIP 保存到电脑本地，右键选择「全部解压缩」。打开解压后的 `AgroBridge` 文件夹，双击 `agrobridge-live.exe`，保留同目录的 `WebView2` 文件夹。无需单独安装运行时。[免安装版校验值](https://github.com/xhuandy666/agrobridge-live-design/releases/download/v0.5/SHA256SUMS-Portable.txt)
+
+免安装版使用固定版 WebView2，更新运行时需要更换整包。公司电脑请先确认允许使用。若系统提示策略限制或需要管理员批准，请联系 IT。
+
+Windows 标准包和离线包可双击安装，离线包内含 WebView2 安装程序。Mac 打开镜像，把应用拖入「应用程序」。Windows 版未做发布者签名，Mac 版尚未通过 Apple 公证，首次打开时系统可能显示安全提示。[查看发布说明与文件校验值](https://github.com/xhuandy666/agrobridge-live-design/releases/tag/v0.5)
 
 **v0.5 更新**　字幕更快显示，工作台会提示中英文里不一致的数量、单位和型号。客户改口或撤回需求时，请重新核对相关条目。[从源码运行](desktop/README.md)
 
